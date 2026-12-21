@@ -83,17 +83,18 @@ def synthesize_normal_map(slotmap):
 
 
 def synthesize_glow_core(slotmap, inside_body, led_orientation):
-    """Synthesize a crisp, zero-drift under-keycap glow core directly from slotmap."""
+    """Synthesize a restrained, physically-inspired under-keycap glow core from slotmap."""
     d_out = ndi.distance_transform_edt(slotmap == 0).astype(np.float32)
-    # Brightest in the switch gaps (1..14 px outside keycaps), zero inside flat keycap tops
-    gap = np.exp(-np.power(d_out / 7.5, 1.6)) * (slotmap == 0) * inside_body
+    # Tight recessed switch-gap falloff so light hugs the crevice under keycap skirts
+    # rather than flooding flat outer case bezels with uniform neon bars.
+    gap = np.exp(-np.power(d_out / 3.4, 1.8)) * (slotmap == 0) * inside_body
 
-    # Optional directional bias for south-facing (bottom) or north-facing (top) LEDs
+    # Directional LED hotspot (south-facing = brighter under bottom edge of each key)
     shift_y = 0
     if led_orientation == "south":
-        shift_y = 5
+        shift_y = 6
     elif led_orientation == "north":
-        shift_y = -5
+        shift_y = -6
 
     if shift_y != 0:
         shifted_keys = np.roll(slotmap > 0, shift_y, axis=0)
@@ -101,8 +102,10 @@ def synthesize_glow_core(slotmap, inside_body, led_orientation):
             shifted_keys[:shift_y, :] = False
         else:
             shifted_keys[shift_y:, :] = False
-        led_bias = ndi.gaussian_filter(shifted_keys.astype(np.float32), sigma=3.5)
-        gap = np.clip(gap * (0.55 + 0.65 * led_bias), 0.0, 1.0)
+        led_bias = ndi.gaussian_filter(shifted_keys.astype(np.float32), sigma=3.0)
+        gap = np.clip(gap * (0.28 + 0.72 * led_bias), 0.0, 1.0)
+    else:
+        gap = gap * 0.65
 
     return gap
 
@@ -244,14 +247,17 @@ def main():
         gap_from_mask = np.clip((gap_from_mask - 0.15) / 0.70, 0.0, 1.0) * inside_body * near_keys
         raw_core = np.clip(np.maximum(raw_core, gap_from_mask * 0.90), 0.0, 1.0)
 
-    gap_core = np.clip(ndi.gaussian_filter(raw_core, sigma=2.4) * 1.15, 0.0, 1.0)
+    gap_core = np.clip(ndi.gaussian_filter(raw_core, sigma=2.0) * (1.15 if glw is not None else 0.85), 0.0, 1.0)
     dist_in = ndi.distance_transform_edt(slotmap > 0).astype(np.float32)
-    cap_rim_atten = np.where(slotmap > 0, np.exp(-dist_in / 5.0), 1.0)
+    cap_rim_atten = np.where(slotmap > 0, np.exp(-dist_in / 4.5), 1.0)
     gap_core = np.clip(gap_core * cap_rim_atten, 0.0, 1.0)
 
-    bloom_tight = ndi.gaussian_filter(gap_core, sigma=5.0)
-    bloom_wide = ndi.gaussian_filter(gap_core, sigma=11.5)
-    bloom = np.clip((bloom_tight * 1.25 + bloom_wide * 0.72) * (base_alpha > 0.1), 0.0, 1.0)
+    bloom_tight = ndi.gaussian_filter(gap_core, sigma=4.5)
+    bloom_wide = ndi.gaussian_filter(gap_core, sigma=10.5)
+    if glw is not None:
+        bloom = np.clip((bloom_tight * 1.25 + bloom_wide * 0.72) * (base_alpha > 0.1), 0.0, 1.0)
+    else:
+        bloom = np.clip((bloom_tight * 0.80 + bloom_wide * 0.42) * (base_alpha > 0.1), 0.0, 1.0)
 
     edge_ramp = np.clip(dist_in / 3.0, 0.0, 1.0)
     edge_wrap = np.where(slotmap > 0, edge_ramp * np.exp(-dist_in / 11.0), 0.0)
