@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+*.png.tmp
+.DS_Store
+.cache/
+.scratch/

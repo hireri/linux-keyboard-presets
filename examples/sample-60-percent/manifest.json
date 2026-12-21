@@ -1,0 +1,10 @@
+{
+  "id": "feed_6060",
+  "name": "Sample 60% VIA",
+  "vendorId": "0xfeed",
+  "productId": "0x6060",
+  "backend": "via",
+  "width": 1500,
+  "height": 520,
+  "keys": 61
+}

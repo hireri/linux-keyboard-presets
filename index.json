@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "keyboards": [
+    {
+      "id": "05ac_024f",
+      "name": "Epomaker Galaxy 70",
+      "vendorId": "0x05ac",
+      "productId": "0x024f",
+      "backend": "galaxy70",
+      "path": "keyboards/05ac_024f",
+      "hasArtPack": true,
+      "hasViaJson": false
+    }
+  ]
+}

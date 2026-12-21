@@ -1,0 +1,10 @@
+{
+  "id": "05ac_024f",
+  "name": "Epomaker Galaxy 70",
+  "vendorId": "0x05ac",
+  "productId": "0x024f",
+  "backend": "galaxy70",
+  "width": 1596,
+  "height": 640,
+  "keys": 82
+}
