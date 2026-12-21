@@ -1,15 +1,24 @@
 #!/usr/bin/env python3
-"""Compile raw keyboard source layers into shader-ready Linux Keyboards preset textures.
+"""Compile keyboard source layers into shader-ready Linux Keyboards preset textures.
 
 Usage:
-    python3 tools/build_art.py keyboards/05ac_024f
+    python3 tools/build_art.py keyboards/<vid>_<pid>
 
-Inputs  (<preset>/source/): base.png, keys.png, idmap.png, glow.png, normal.png, [mask.png|mask.jpeg]
+Required inputs (<preset>/source/):
+  base.png        RGBA  unlit top-down keyboard cutout
+  idmap.png       PNG   flat distinct colour per keycap on white/transparent
+
+Optional inputs (<preset>/source/):
+  keys.png        RGBA  isolated keycaps (snaps idmap edges if provided)
+  glow.png        RGBA  custom white lighting pass (auto-synthesized if omitted)
+  normal.png      RGB   tangent-space normal map (auto-synthesized if omitted)
+  mask.png        L     B&W switch gap sharpener
+
 Outputs (<preset>/):
-  art_base.png    RGBA  base render, downscaled to target width/height
-  art_slot.png    RGB   R = LED slot index (0 = no key), pixel-aligned to keys.png
+  art_base.png    RGBA  base render, resized to target width/height
+  art_slot.png    RGB   R = LED slot index (0 = no key)
   art_glow.png    RGB   R = tight gap core, G = multi-scale bloom, B = keycap skirt wrap
-  art_normal.png  RGB   tangent-space normal map, downscaled
+  art_normal.png  RGB   tangent-space normal map
   keyrects.json   per-slot bounding rect (normalised 0..1) for hit-testing & lightmap
 """
 import argparse
@@ -22,7 +31,6 @@ from PIL import Image
 from scipy import ndimage as ndi
 
 # Galaxy 70 (05ac_024f) physical row-to-LED-slot table (left to right, 6 rows = 82 keys).
-# For VIA/generic keyboards without a custom slot map, sequential slots 1..N are assigned.
 GALAXY70_SLOTS = [
     [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 112],
     [19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 103, 117, 118],
@@ -48,6 +56,57 @@ def save_manifest(preset_dir, manifest):
         f.write("\n")
 
 
+def synthesize_normal_map(slotmap):
+    """Synthesize a clean OpenGL tangent-space normal map from keycap bevels."""
+    dist_in = ndi.distance_transform_edt(slotmap > 0).astype(np.float32)
+    # Smooth heightfield: flat top plateau with curved 10px bevel walls around each keycap
+    bevel_px = 10.0
+    height = np.clip(dist_in / bevel_px, 0.0, 1.0)
+    height = height * height * (3.0 - 2.0 * height)  # smoothstep
+    height = ndi.gaussian_filter(height, sigma=1.2)
+
+    gy, gx = np.gradient(height)
+    strength = 2.6
+    nx = -gx * strength
+    ny = gy * strength  # OpenGL +Y up
+    nz = np.ones_like(nx)
+    norm = np.sqrt(nx * nx + ny * ny + nz * nz) + 1e-6
+    nx /= norm
+    ny /= norm
+    nz /= norm
+
+    out = np.zeros((slotmap.shape[0], slotmap.shape[1], 3), dtype=np.uint8)
+    out[..., 0] = np.clip((nx * 0.5 + 0.5) * 255.0, 0, 255).astype(np.uint8)
+    out[..., 1] = np.clip((ny * 0.5 + 0.5) * 255.0, 0, 255).astype(np.uint8)
+    out[..., 2] = np.clip((nz * 0.5 + 0.5) * 255.0, 0, 255).astype(np.uint8)
+    return Image.fromarray(out, "RGB")
+
+
+def synthesize_glow_core(slotmap, inside_body, led_orientation):
+    """Synthesize a crisp, zero-drift under-keycap glow core directly from slotmap."""
+    d_out = ndi.distance_transform_edt(slotmap == 0).astype(np.float32)
+    # Brightest in the switch gaps (1..14 px outside keycaps), zero inside flat keycap tops
+    gap = np.exp(-np.power(d_out / 7.5, 1.6)) * (slotmap == 0) * inside_body
+
+    # Optional directional bias for south-facing (bottom) or north-facing (top) LEDs
+    shift_y = 0
+    if led_orientation == "south":
+        shift_y = 5
+    elif led_orientation == "north":
+        shift_y = -5
+
+    if shift_y != 0:
+        shifted_keys = np.roll(slotmap > 0, shift_y, axis=0)
+        if shift_y > 0:
+            shifted_keys[:shift_y, :] = False
+        else:
+            shifted_keys[shift_y:, :] = False
+        led_bias = ndi.gaussian_filter(shifted_keys.astype(np.float32), sigma=3.5)
+        gap = np.clip(gap * (0.55 + 0.65 * led_bias), 0.0, 1.0)
+
+    return gap
+
+
 def main():
     parser = argparse.ArgumentParser(description="Build Linux Keyboards preset textures from source layers.")
     parser.add_argument("preset_dir", nargs="?", default="keyboards/05ac_024f",
@@ -58,24 +117,33 @@ def main():
     src_dir = os.path.join(preset_dir, "source")
     manifest = load_manifest(preset_dir)
     dev_id = manifest.get("id", os.path.basename(preset_dir))
+    led_orientation = str(manifest.get("ledOrientation", "south")).lower()
 
     base_path = os.path.join(src_dir, "base.png")
-    if not os.path.exists(base_path):
-        print(f"[{dev_id}] ERROR: missing {base_path}", file=sys.stderr)
-        sys.exit(1)
+    idmap_path = os.path.join(src_dir, "idmap.png")
+    for req in (base_path, idmap_path):
+        if not os.path.exists(req):
+            print(f"[{dev_id}] ERROR: missing required file {req}", file=sys.stderr)
+            sys.exit(1)
 
     base_raw = Image.open(base_path).convert("RGBA")
     W = int(manifest.get("width", 1596))
     H = int(manifest.get("height", 0))
     if H <= 0:
         H = max(128, int(round(W * base_raw.height / max(1, base_raw.width))))
-        print(f"[{dev_id}] auto-computed height from base.png aspect ratio: {W}x{H}")
+        print(f"[{dev_id}] auto-computed size from base.png: {W}x{H}")
 
     base = base_raw.resize((W, H), Image.Resampling.LANCZOS)
-    keys = Image.open(os.path.join(src_dir, "keys.png")).convert("RGBA").resize((W, H), Image.Resampling.LANCZOS)
-    idm = Image.open(os.path.join(src_dir, "idmap.png")).convert("RGBA").resize((W, H), Image.Resampling.BILINEAR)
-    nrm = Image.open(os.path.join(src_dir, "normal.png")).convert("RGB").resize((W, H), Image.Resampling.LANCZOS)
-    glw = Image.open(os.path.join(src_dir, "glow.png")).convert("RGBA").resize((W, H), Image.Resampling.LANCZOS)
+    idm = Image.open(idmap_path).convert("RGBA").resize((W, H), Image.Resampling.BILINEAR)
+
+    keys_path = os.path.join(src_dir, "keys.png")
+    keys = Image.open(keys_path).convert("RGBA").resize((W, H), Image.Resampling.LANCZOS) if os.path.exists(keys_path) else None
+
+    glow_path = os.path.join(src_dir, "glow.png")
+    glw = Image.open(glow_path).convert("RGBA").resize((W, H), Image.Resampling.LANCZOS) if os.path.exists(glow_path) else None
+
+    normal_path = os.path.join(src_dir, "normal.png")
+    nrm = Image.open(normal_path).convert("RGB").resize((W, H), Image.Resampling.LANCZOS) if os.path.exists(normal_path) else None
 
     mask_path = os.path.join(src_dir, "mask.png")
     if not os.path.exists(mask_path):
@@ -104,7 +172,6 @@ def main():
                      "y0": sl[0].start, "y1": sl[0].stop, "x0": sl[1].start, "x1": sl[1].stop})
     info.sort(key=lambda d: d["cy"])
 
-    # Cluster into rows by largest vertical centroid gaps
     use_g70 = (dev_id == "05ac_024f" and len(comps) == 82)
     num_rows = len(GALAXY70_SLOTS) if use_g70 else int(manifest.get("rows", 5))
     num_rows = max(1, min(num_rows, len(info)))
@@ -138,17 +205,18 @@ def main():
     raw_slotmap = slot_of_lab[lab]
     print(f"[{dev_id}] slots assigned: {len(rects)}")
 
-    # Project slot IDs onto keys.png alpha so boundaries match base.png pixel-for-pixel
-    d_id, (iy_id, ix_id) = ndi.distance_transform_edt(raw_slotmap == 0, return_indices=True)
-    nearest_slot = raw_slotmap[iy_id, ix_id]
-    keys_arr = np.asarray(keys)
-    if keys_arr[..., 3].min() < 250:
-        keys_mask = keys_arr[..., 3] > 128
+    if keys is not None:
+        d_id, (iy_id, ix_id) = ndi.distance_transform_edt(raw_slotmap == 0, return_indices=True)
+        nearest_slot = raw_slotmap[iy_id, ix_id]
+        keys_arr = np.asarray(keys)
+        if keys_arr[..., 3].min() < 250:
+            keys_mask = keys_arr[..., 3] > 128
+        else:
+            keys_mask = keys_arr[..., :3].mean(axis=-1) < 245
+        slotmap = np.where(keys_mask & (d_id < 12.0), nearest_slot, np.uint8(0))
     else:
-        print(f"[{dev_id}] note: keys.png has no alpha channel, using non-white mask")
-        keys_mask = keys_arr[..., :3].mean(axis=-1) < 245
-    keys_opa = keys_mask & (d_id < 12.0)
-    slotmap = np.where(keys_opa, nearest_slot, np.uint8(0))
+        print(f"[{dev_id}] keys.png omitted -> using idmap.png silhouette directly")
+        slotmap = raw_slotmap
 
     d1 = ndi.distance_transform_edt(slotmap == 0).astype(np.float32)
 
@@ -159,19 +227,22 @@ def main():
         inside_body = ndi.binary_erosion(base_alpha > 0.5, iterations=8)
     near_keys = (d1 < 24.0)
 
-    glw_arr = np.asarray(glw).astype(np.float32)
-    if glw_arr[..., 3].min() < 250.0:
-        ga = glw_arr[..., 3] / 255.0
+    if glw is not None:
+        glw_arr = np.asarray(glw).astype(np.float32)
+        if glw_arr[..., 3].min() < 250.0:
+            ga = glw_arr[..., 3] / 255.0
+        else:
+            print(f"[{dev_id}] glow.png is opaque -> deriving alpha from luminance")
+            ga = glw_arr[..., :3].max(axis=-1) / 255.0
+        raw_core = np.clip(ga * near_keys, 0.0, 1.0)
     else:
-        print(f"[{dev_id}] note: glow.png is opaque, deriving alpha from luminance")
-        ga = glw_arr[..., :3].max(axis=-1) / 255.0
+        print(f"[{dev_id}] glow.png omitted -> synthesizing under-keycap glow ({led_orientation}-facing)")
+        raw_core = synthesize_glow_core(slotmap, inside_body, led_orientation)
 
     if msk is not None:
         gap_from_mask = (1.0 - np.asarray(msk).astype(np.float32) / 255.0)
         gap_from_mask = np.clip((gap_from_mask - 0.15) / 0.70, 0.0, 1.0) * inside_body * near_keys
-        raw_core = np.clip(np.maximum(ga * near_keys, gap_from_mask * 0.90), 0.0, 1.0)
-    else:
-        raw_core = np.clip(ga * near_keys, 0.0, 1.0)
+        raw_core = np.clip(np.maximum(raw_core, gap_from_mask * 0.90), 0.0, 1.0)
 
     gap_core = np.clip(ndi.gaussian_filter(raw_core, sigma=2.4) * 1.15, 0.0, 1.0)
     dist_in = ndi.distance_transform_edt(slotmap > 0).astype(np.float32)
@@ -191,6 +262,10 @@ def main():
     glow_out[..., 1] = (bloom * 255.0).astype(np.uint8)
     glow_out[..., 2] = (edge_wrap * 255.0).astype(np.uint8)
 
+    if nrm is None:
+        print(f"[{dev_id}] normal.png omitted -> synthesizing keycap bevel normal map")
+        nrm = synthesize_normal_map(slotmap)
+
     base.save(os.path.join(preset_dir, "art_base.png"))
     slot_out = np.zeros((H, W, 3), dtype=np.uint8)
     slot_out[..., 0] = slotmap
@@ -201,7 +276,6 @@ def main():
     with open(os.path.join(preset_dir, "keyrects.json"), "w") as f:
         json.dump({str(k): rects[k] for k in sorted(rects)}, f)
 
-    # Keep manifest dimensions & key count in sync
     if manifest:
         manifest["width"] = W
         manifest["height"] = H
