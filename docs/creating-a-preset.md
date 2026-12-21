@@ -1,23 +1,20 @@
-# Creating a Keyboard Art Pack (Nano Banana Guide)
+# Creating a Keyboard Art Pack (Nano Banana 3 Guide)
 
-Turn a single top-down product photo of any keyboard into a pixel-aligned, photorealistic art pack for **Linux Keyboards** using Nano Banana (or any image-to-image model) and `tools/build_art.py`.
+Turn a single top-down product photo of any keyboard into a pixel-aligned, photorealistic art pack for **Linux Keyboards** using **Nano Banana 3** (multi-image output) and **Preset Lab** (`Ctrl+L` in Linux Keyboards) or `tools/build_art.py`.
 
 ---
 
 ## Before You Start
 
-1. **Use one clean, straight top-down product photo** with even, unlit studio lighting (RGB turned off, no perspective tilt, no harsh desk shadows).
-2. **Attach `base.png` to every prompt below.** Never generate a layer from scratch — every output must preserve the exact canvas size, framing, and pixel alignment of `base.png`.
-3. **Alpha vs. opaque PNGs:**
-   - `base.png`, `keys.png`, `glow.png` → **Transparent PNG (RGBA)**. *(If your generator draws a fake grey-and-white checkerboard instead of real alpha, ask for a solid `#FFFFFF` or `#00FF00` background and key it out cleanly.)*
-   - `idmap.png`, `normal.png` → **Opaque PNG** (or transparent outside the chassis).
-   - `mask.jpeg` / `mask.png` *(optional)* → **Opaque B&W**.
+1. **Start from one clean, straight top-down product photo** with even, unlit studio lighting (RGB off, no perspective tilt, no harsh desk shadows).
+2. **Fill in the `KEYBOARD HARDWARE SPEC` lines at the top of the prompt below** so the lighting pass matches your board's real LEDs, keycaps, plate, and case.
+3. **Alpha note:** `base.png`, `keys.png`, and `glow.png` should be transparent PNGs (RGBA). *(If `glow.png` comes out white-on-black instead of transparent, `build_art.py` automatically converts luminance to alpha.)*
 
 ---
 
-## Step 0 — Fill Out the Keyboard Spec Form
+## All-in-One Copy-Paste Prompt (Nano Banana 3)
 
-Copy this block, fill in your keyboard's physical details, and paste it at the start of your Nano Banana session (or above the `glow.png` and `normal.png` prompts). This tells the model where light actually exits your board.
+Attach your clean top-down product photo, fill in the `[...]` fields at the top, and paste this entire block into Nano Banana 3:
 
 ```text
 KEYBOARD HARDWARE SPEC (follow strictly for all lighting & geometry passes):
@@ -27,76 +24,30 @@ KEYBOARD HARDWARE SPEC (follow strictly for all lighting & geometry passes):
 - Switch plate finish:   [white/reflective | frosted polycarbonate | brass/metallic | dark/black]
 - Case material:         [opaque matte aluminum | opaque plastic | frosted acrylic / translucent polycarbonate]
 - Extra hardware:        [e.g. top-right rotary knob (unlit), side accent strip (lit), none]
+
+From the attached top-down keyboard product photo, generate 5 separate, pixel-for-pixel aligned PNG images at the exact same resolution, framing, and keycap positions (do not crop, resize, rotate, or shift any key between outputs):
+
+1. `base.png` (Transparent PNG / RGBA): Clean cutout of the unlit keyboard chassis, keycaps, and knobs/badges on true transparency. Remove all desk background, drop shadows, and outer glow. Do not alter any keycap, legend, or colour.
+2. `keys.png` (Transparent PNG / RGBA): ONLY the individual keycaps isolated on true transparency with crisp, accurate edges. Remove the case, bezel, plate, knobs, badges, and all gaps between keys.
+3. `idmap.png` (Flat PNG): Unshaded per-key ID map. Make the background, case, knobs/badges, and all gaps pure white (#FFFFFF) or transparent. Fill each keycap's full silhouette with one solid, flat, saturated colour using a distinct hue from all adjacent keys (no gradients, shading, outlines, halos, or legends).
+4. `glow.png` (Transparent PNG / RGBA): ONLY the pure white (#FFFFFF) RGB lighting pass with varying alpha, strictly following the KEYBOARD HARDWARE SPEC above. Imagine every key's LED is set to full-brightness white: bias each key's hotspot toward the specified LED orientation (bottom edge for south-facing, top edge for north-facing), show soft white light peeking out of switch gaps and reflecting off the plate/lower skirts/inner case walls, and match the specified keycap type (opaque tops stay fully transparent; shine-through lights only legends; pudding/clear lights skirts or bodies). Keep outer background and unlit hardware transparent; no colour tint, no keyboard texture, no dark shadows.
+5. `normal.png` (Opaque PNG): Clean OpenGL tangent-space normal map (+X right in Red, +Y up in Green, +Z toward camera in Blue). Flat case surfaces, gaps, and flat keycap tops must be neutral flat blue (128, 128, 255); all four sloped keycap bevels, concave dishes, and recessed inner case walls must encode smooth outward-tilting normals. No diffuse colour, lighting, shadows, grain, or legends.
 ```
 
----
-
-## Copy-Paste Nano Banana Prompts
-
-Attach your clean product photo for Step 1, then attach the resulting `base.png` to Steps 2–6.
-
-### 1. `base.png` — Clean cutout (RGBA)
-
-```text
-Remove the background completely from the attached top-down keyboard image and output a clean transparent PNG (RGBA) at the exact same resolution and framing. Keep only the keyboard chassis, keycaps, and any knobs or badges. Remove all desk surfaces, drop shadows, and outer glow. Do not crop, resize, rotate, or alter any keycap, legend, or colour.
-```
-
-### 2. `keys.png` — Isolated keycaps (RGBA)
-
-```text
-Using the attached base.png at the exact same resolution, framing, and pixel alignment, isolate ONLY the keycaps on a completely transparent background (RGBA PNG). Remove the entire keyboard case, bezel, plate, rotary knobs, badges, and gaps between keys so only the individual keycaps remain with crisp, accurate edges. Do not move, resize, redraw, or re-render any keycap or legend.
-```
-
-### 3. `idmap.png` — Flat per-key colour ID map (PNG)
-
-```text
-Using the attached base.png at the exact same resolution and pixel alignment, replace the image with a flat, unshaded per-key ID map. Make the background, keyboard case, knobs/badges, and all gaps between keys pure white (#FFFFFF) or transparent. Fill every individual keycap's full silhouette with one solid, flat, saturated colour — use a distinct hue from its neighbours so adjacent keys never share a colour. No gradients, no shading, no lighting, no anti-aliased halos, no outlines, and no text or legends. Do not move, resize, or merge any keys.
-```
-
-### 4. `glow.png` — White emissive light pass (RGBA)
-
-Paste your filled-out **Keyboard Hardware Spec** from Step 0 right above this prompt so the model places hotspots accurately (e.g. bottom-biased for south-facing LEDs, lit legends for shine-through caps, or diffused walls for translucent cases).
-
-```text
-Using the attached base.png at the exact same resolution and pixel alignment, and following the KEYBOARD HARDWARE SPEC above, generate ONLY the white RGB lighting pass on a transparent background (RGBA PNG). Imagine every key's LED is set to pure white (#FFFFFF) at full brightness:
-- Bias each key's brightest hotspot toward the specified LED orientation (bottom edge for south-facing, top edge for north-facing).
-- Show soft white light peeking out of the switch gaps, reflecting off the switch plate, and wrapping onto the lower keycap skirts and inner case walls.
-- Match the specified keycap type: keep flat keycap tops completely transparent for opaque keycaps; illuminate ONLY the legends for shine-through keycaps; illuminate translucent skirts/bodies for pudding or clear keycaps.
-- Keep the outer background and any unlit hardware (knobs, badges) completely transparent.
-- Pure white (#FFFFFF) with varying alpha only — no colour tint, no keyboard texture, no dark shadows. Do not shift or resize any key.
-```
-
-### 5. `normal.png` — Tangent-space normal map (PNG)
-
-```text
-Using the attached base.png at the exact same resolution and pixel alignment, generate a clean tangent-space normal map (OpenGL convention: +X right in Red, +Y up in Green, +Z toward camera in Blue). Flat case surfaces, switch gaps, and flat keycap top faces must be neutral flat blue (128, 128, 255). Every keycap's four sloped bevel walls, concave dish (if any), and the recessed inner case walls must encode smooth outward-tilting normals. No diffuse colour, no shadows, no lighting, no texture grain, and no legends. Keep pixel-for-pixel alignment with base.png.
-```
-
-### 6. `mask.png` — Gap-line sharpener *(optional)*
-
-```text
-Using the attached base.png at the exact same resolution and pixel alignment, output a clean black-and-white gap mask: pure black (#000000) ONLY in the dark recessed switch gaps between keycaps and around the inner case cutouts, and pure white (#FFFFFF) everywhere else (all keycaps and the outer case). No shading, no legends, no grey gradients.
-```
+*(Optional 6th layer: if you want sharper switch-gap cores, ask for `mask.png` — pure black `#000000` only in the recessed switch gaps between keycaps and around inner case cutouts, pure white `#FFFFFF` everywhere else.)*
 
 ---
 
 ## Compiling & Installing the Preset
 
-Place the generated source files in `keyboards/<vid>_<pid>/source/`:
+### Option A — In-App Preset Lab (Recommended)
+1. Open **Linux Keyboards** and press **`Ctrl+L`** (or click the **Preset Lab** button).
+2. Fill in Step 1 (or pick your plugged-in USB keyboard from **Detected HID**).
+3. In Step 3 (**Source Layers**), click **Auto-fill from folder…** and select the folder where you saved the 5 PNGs.
+4. Click **Compile & Install**, then **Preview on stage** (and **Export clean PR bundle…** when ready to contribute).
 
-```text
-keyboards/<vid>_<pid>/
-├── manifest.json          # Metadata + optional "specs": { ... }
-└── source/
-    ├── base.png
-    ├── keys.png
-    ├── idmap.png
-    ├── glow.png
-    ├── normal.png
-    └── mask.png           # optional
-```
-
-Then compile and install:
+### Option B — Command Line
+Place the generated PNGs in `keyboards/<vid>_<pid>/source/` alongside `manifest.json`, then run:
 
 ```bash
 python3 tools/build_art.py keyboards/<vid>_<pid>
@@ -114,6 +65,6 @@ python3 tools/build_art.py keyboards/<vid>_<pid>
 
 ## Troubleshooting
 
-- **Glow cuts sharply at keycap edges**: Ensure `keys.png` is present and pixel-aligned to `base.png`; `build_art.py` snaps `idmap.png` onto `keys.png`'s silhouette to remove 1–2 px drift.
+- **Glow cuts sharply at keycap edges**: Ensure `keys.png` is pixel-aligned to `base.png`; `build_art.py` snaps `idmap.png` onto `keys.png`'s silhouette to remove 1–2 px drift.
 - **Key count mismatch**: Check `idmap.png` for two adjacent keys that merged into one colour blob, or a rotary knob/badge that got coloured like a keycap.
 - **Inverted bevel highlights**: If `normal.png` came out in DirectX convention (`-Y` up), invert its Green channel (`255 - G`).
