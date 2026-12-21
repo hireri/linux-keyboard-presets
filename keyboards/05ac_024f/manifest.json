@@ -6,5 +6,14 @@
   "backend": "galaxy70",
   "width": 1596,
   "height": 640,
-  "keys": 82
+  "keys": 82,
+  "specs": {
+    "layout": "75% (82 keys + rotary knob)",
+    "connectivity": "USB-C, 2.4 GHz wireless, Bluetooth 5.0",
+    "battery": "4000 mAh",
+    "caseMaterial": "CNC Aluminum",
+    "mounting": "Leaf-spring gasket mount",
+    "switches": "Hot-swappable 5-pin",
+    "pollingRate": "1000 Hz (USB / 2.4 GHz)"
+  }
 }

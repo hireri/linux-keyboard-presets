@@ -6,5 +6,11 @@
   "backend": "via",
   "width": 1500,
   "height": 520,
-  "keys": 61
+  "keys": 61,
+  "specs": {
+    "layout": "60% ANSI (61 keys)",
+    "connectivity": "USB-C wired",
+    "firmware": "QMK / VIA",
+    "pollingRate": "1000 Hz"
+  }
 }
