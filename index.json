@@ -9,7 +9,19 @@
       "backend": "galaxy70",
       "path": "keyboards/05ac_024f",
       "hasArtPack": true,
-      "hasViaJson": false
+      "hasViaJson": false,
+      "hasLayoutJson": true
+    },
+    {
+      "id": "372e_103e",
+      "name": "AULA HERO 68 HE",
+      "vendorId": "0x372e",
+      "productId": "0x103e",
+      "backend": "bytetech_he",
+      "path": "keyboards/372e_103e",
+      "hasArtPack": false,
+      "hasViaJson": false,
+      "hasLayoutJson": true
     }
   ]
 }

@@ -7,6 +7,19 @@
   "width": 1596,
   "height": 640,
   "keys": 82,
+  "hid": {
+    "usagePage": "0xff13",
+    "usage": "0x0001",
+    "reportId": 0,
+    "reportLength": 64
+  },
+  "capabilities": {
+    "perKeyRgb": true,
+    "effects": true,
+    "keymap": false,
+    "readBack": true,
+    "battery": true
+  },
   "specs": {
     "layout": "75% (82 keys + rotary knob)",
     "connectivity": "USB-C, 2.4 GHz wireless, Bluetooth 5.0",

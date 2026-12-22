@@ -13,7 +13,7 @@ install_one() {
         exit 1
     fi
     mkdir -p "$DEST/$id"
-    for f in manifest.json art_base.png art_slot.png art_glow.png art_normal.png keyrects.json via.json; do
+    for f in manifest.json layout.json art_base.png art_slot.png art_glow.png art_normal.png keyrects.json via.json; do
         if [ -f "$src/$f" ]; then
             cp -f "$src/$f" "$DEST/$id/$f"
         fi

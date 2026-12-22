@@ -1,26 +1,31 @@
-# Creating a Keyboard Art Pack (Nano Banana 3 Guide)
+# Creating a Keyboard Preset and Art Pack
 
-Turn a single top-down product photo of any keyboard into a pixel-aligned art pack for **Linux Keyboards** using **Nano Banana 3** and **Preset Lab** (`Ctrl+L` in Linux Keyboards) or `tools/build_art.py`.
+A preset lets Linux Keyboards detect a board's layout, capabilities, and optional art pack without changing C++ code.
 
----
+## 1. Layout and manifest (required)
 
-## Only 2 Images Are Required
+Create `keyboards/<vid>_<pid>/` using lowercase 4-digit hex USB IDs.
 
-`build_art.py` automatically synthesizes pixel-perfect under-keycap glow (`art_glow.png`, with south/north/center LED bias) and 3D keycap bevel normals (`art_normal.png`) directly from your keycap layout — eliminating cross-layer drift.
+- `manifest.json`: `id`, `name`, `vendorId`, `productId`, `backend` (`via`, `bytetech_he`, or `galaxy70`), plus optional `hid`, `capabilities`, and `specs`. See [`keyboards/372e_103e/manifest.json`](../keyboards/372e_103e/manifest.json) for a Hall-Effect example.
+- `layout.json` (for preset-driven backends like `bytetech_he`) or `via.json` (for QMK/VIA boards).
 
-- **Required (2 images):**
-  1. `base.png` — clean unlit top-down keyboard cutout (transparent PNG)
-  2. `idmap.png` — flat distinct colour per keycap on pure white/transparent (same exact framing & dimensions as `base.png`)
-- **Optional (only if needed):**
-  - `glow.png` — only needed for shine-through legends, pudding keycaps, or translucent cases
-  - `normal.png` — only needed for unusual sculpted bevels
-  - `keys.png` / `mask.png` — optional edge/gap refinement
+Even without any PNG art pack, `manifest.json` plus `layout.json` or `via.json` is enough for the generic vector keyboard renderer and full protocol controls.
 
----
+## 2. Art pack layers (optional)
 
-## All-in-One Copy-Paste Prompt (Nano Banana 3)
+`tools/build_art.py` generates under-keycap glow (`art_glow.png`) and keycap bevel normals (`art_normal.png`) directly from your keycap map, so you only need 2 source images:
 
-Attach your clean top-down product photo (even unlit studio lighting, RGB off, no perspective tilt) and paste:
+- `base.png`: unlit top-down keyboard cutout (transparent RGBA PNG)
+- `idmap.png`: flat distinct colour per keycap on pure white or transparent, at the exact same dimensions and framing as `base.png`
+
+Optional overrides if needed:
+- `glow.png`: for shine-through legends, pudding keycaps, or translucent cases
+- `normal.png`: for unusual sculpted bevels
+- `keys.png` / `mask.png`: edge or gap refinement
+
+### Prompt for generating the 2 source layers
+
+Attach a clean, unlit top-down product photo (RGB off, no perspective tilt) and paste:
 
 ```text
 From the attached top-down keyboard product photo, generate 2 separate, pixel-for-pixel aligned PNG images at the exact same resolution, framing, margins, and keycap positions (do not crop, resize, rotate, or shift any key between outputs):
@@ -29,27 +34,22 @@ From the attached top-down keyboard product photo, generate 2 separate, pixel-fo
 2. `idmap.png` (Flat PNG): Unshaded per-key ID map at the EXACT same pixel coordinates as base.png. Make the background, keyboard case, knobs/badges, and all gaps between keys pure white (#FFFFFF) or transparent. Fill each individual keycap's full silhouette with one solid, flat, saturated colour — use a distinct hue from all adjacent keys so neighbours never merge (no gradients, no shading, no outlines, no halos, no legends).
 ```
 
-*(For shine-through legends, pudding keycaps, or translucent cases, enable **"Also generate custom glow.png & normal.png"** in Preset Lab's Prompt Builder.)*
+## 3. Compiling and installing
 
----
+### In-app Preset Lab
+1. Open Linux Keyboards and press `Ctrl+L`.
+2. Choose your backend (for `QMK / VIA`, import `via.json` to prefill Name, VID/PID, and Rows).
+3. In Source Layers, drop in `base.png` and `idmap.png` (or click Auto-fill from folder).
+4. Click Compile & Install, then Preview on stage.
 
-## Compiling & Installing
-
-### Option A — In-App Preset Lab
-1. Open **Linux Keyboards** and press **`Ctrl+L`**.
-2. Choose your backend (`QMK / VIA` → import `via.json` to auto-fill Name, VID/PID, and Rows).
-3. In **Source Layers**, drop in `base.png` and `idmap.png` (or click **Auto-fill from folder…**).
-4. Click **Compile & Install**, then **Preview on stage**.
-
-### Option B — Command Line
+### Command line
 ```bash
 python3 tools/build_art.py keyboards/<vid>_<pid>
+python3 tools/validate_presets.py
 ./install.sh <vid>_<pid>
 ```
 
----
-
 ## Troubleshooting
 
-- **Keys skew or drift across rows**: `idmap.png` had slightly different margins/framing than `base.png`. Re-generate `idmap.png` with `base.png` attached as the direct reference so both images share identical pixel coordinates.
-- **Key count mismatch**: Check `idmap.png` for two adjacent keys that merged into one colour blob, or a rotary knob/badge coloured like a keycap.
+- Keys skew or drift across rows: `idmap.png` has different margins or framing than `base.png`. Regenerate `idmap.png` using `base.png` directly as the reference image so coordinates match pixel for pixel.
+- Key count mismatch: check `idmap.png` for two adjacent keys sharing a colour blob, or a knob/badge coloured like a keycap.

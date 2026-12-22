@@ -1,0 +1,38 @@
+{
+  "id": "372e_103e",
+  "name": "AULA HERO 68 HE",
+  "vendorId": "0x372e",
+  "productId": "0x103e",
+  "backend": "bytetech_he",
+  "keys": 68,
+  "hid": {
+    "usagePage": "0xff60",
+    "usage": "0x0061",
+    "reportId": 9,
+    "reportLength": 64
+  },
+  "capabilities": {
+    "perKeyRgb": false,
+    "effects": true,
+    "keymap": false,
+    "actuation": true,
+    "rapidTrigger": true,
+    "deadzone": true,
+    "liveTravel": true,
+    "socd": true,
+    "pollingRate": true,
+    "profiles": 4,
+    "minTravelMm": 0.1,
+    "maxTravelMm": 3.4,
+    "stepMm": 0.01,
+    "pollingRates": [125, 250, 500, 1000, 2000, 4000, 8000]
+  },
+  "specs": {
+    "layout": "65% (68 keys)",
+    "connectivity": "USB-C Wired",
+    "switches": "Magnetic Hall Effect (Rapid Trigger)",
+    "actuationRange": "0.1 - 3.4 mm (0.01 mm step)",
+    "pollingRate": "Up to 8000 Hz",
+    "onboardProfiles": "4 profiles"
+  }
+}

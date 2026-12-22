@@ -1,0 +1,35 @@
+name: Request a Keyboard Preset
+description: Request a layout or photorealistic art pack for a keyboard
+title: "[Preset]: "
+labels: ["preset-request"]
+body:
+  - type: input
+    id: name
+    attributes:
+      label: Keyboard Name
+      placeholder: e.g. AULA HERO 68 HE
+    validations:
+      required: true
+  - type: input
+    id: vidpid
+    attributes:
+      label: USB VID:PID
+      placeholder: e.g. 372e:103e
+    validations:
+      required: true
+  - type: dropdown
+    id: backend
+    attributes:
+      label: Backend Protocol
+      options:
+        - via
+        - bytetech_he
+        - galaxy70
+        - Other / Unknown
+    validations:
+      required: true
+  - type: textarea
+    id: links
+    attributes:
+      label: Reference Photo / VIA JSON Link
+      description: Link to a clean top-down product photo or VIA/KLE JSON definition if available.
