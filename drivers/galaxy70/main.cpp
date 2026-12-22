@@ -86,6 +86,10 @@ public:
             battery_ = -1;
         }
 
+        if (!connected || detectedLink != g70::hid::Link::Dongle) {
+            hasDongleCache_ = false;
+        }
+
         Json result = Json::object();
         result["connected"] = connected;
         result["info"] = buildInfo();
@@ -139,11 +143,23 @@ public:
             }
         }
         if (auto wired = g70::Wired::open()) {
+            hasDongleCache_ = false;
             wired->connect();
             wired->applyPerKey(slots, brightness);
         } else if (auto dongle = g70::Dongle::open()) {
-            dongle->applyPerKey(slots, brightness);
+            try {
+                dongle->applyPerKey(slots, brightness,
+                                    hasDongleCache_ ? &lastDongleSlots_ : nullptr,
+                                    lastDongleBrightness_);
+                lastDongleSlots_ = slots;
+                lastDongleBrightness_ = brightness;
+                hasDongleCache_ = true;
+            } catch (...) {
+                hasDongleCache_ = false;
+                throw;
+            }
         } else {
+            hasDongleCache_ = false;
             throw g70::DeviceError("Galaxy 70 not connected");
         }
         return lk_rpc::okResult();
@@ -173,6 +189,7 @@ public:
     }
 
     Json applyEffect(const Json &params) {
+        hasDongleCache_ = false;
         auto wired = g70::Wired::open();
         if (!wired) throw g70::DeviceError("Built-in effects require a USB cable");
         wired->connect();
@@ -195,6 +212,9 @@ public:
 private:
     g70::hid::Link link_ = g70::hid::Link::None;
     int battery_ = -1;
+    bool hasDongleCache_ = false;
+    std::map<int, g70::Rgb> lastDongleSlots_;
+    int lastDongleBrightness_ = -1;
     std::string loadedPresetDir_;
     std::vector<lk_rpc::KeySpec> layout_;
 };
