@@ -57,9 +57,6 @@ enum class Link { None, Wired, Dongle };
 Link probe();
 }  // namespace hid
 
-// convenience: does a file exist / read whole file (used by bridge for the backup)
-std::string readFile(const std::string &path);
-
 // ------------------------------------------------------------------- USB cable (FF13)
 class Wired {
 public:

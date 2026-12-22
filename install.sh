@@ -13,18 +13,19 @@ install_one() {
         exit 1
     fi
     mkdir -p "$DEST/$id"
-    for f in manifest.json layout.json art_base.png art_slot.png art_glow.png art_normal.png keyrects.json via.json; do
-        if [ -f "$src/$f" ]; then
-            cp -f "$src/$f" "$DEST/$id/$f"
+    # Only runtime files are installed; source/ layers are build_art.py inputs.
+    for file in manifest.json layout.json art_base.png art_slot.png art_glow.png art_normal.png keyrects.json via.json; do
+        if [ -f "$src/$file" ]; then
+            cp -f "$src/$file" "$DEST/$id/$file"
         fi
     done
     echo "Installed $id -> $DEST/$id"
 }
 
 if [ "$1" = "--all" ] || [ -z "$1" ]; then
-    for d in keyboards/*/; do
-        [ -d "$d" ] || continue
-        install_one "$(basename "$d")"
+    for dir in keyboards/*/; do
+        [ -d "$dir" ] || continue
+        install_one "$(basename "$dir")"
     done
 else
     for id in "$@"; do

@@ -14,6 +14,7 @@ KEYBOARDS_DIR = ROOT / "keyboards"
 INDEX_PATH = ROOT / "index.json"
 ID_RE = re.compile(r"^[0-9a-f]{4}_[0-9a-f]{4}$")
 HEX4_RE = re.compile(r"^0x[0-9a-fA-F]{4}$")
+ART_FILENAMES = ("art_base.png", "art_slot.png", "art_glow.png", "art_normal.png")
 
 
 def png_size(path: Path) -> tuple[int, int]:
@@ -23,6 +24,43 @@ def png_size(path: Path) -> tuple[int, int]:
         raise ValueError(f"{path} is not a valid PNG")
     w, h = struct.unpack(">II", header[16:24])
     return w, h
+
+
+def read_json(path: Path, label: str, errors: list[str]) -> tuple[bool, object]:
+    """Parse a JSON file, recording the original error format on failure."""
+    try:
+        return True, json.loads(path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        errors.append(f"{label}: invalid JSON ({exc})")
+        return False, None
+
+
+def validate_art_pack(kb_dir: Path, kid: str, errors: list[str]) -> None:
+    art_files = [kb_dir / name for name in ART_FILENAMES]
+    present_art = [p for p in art_files if p.is_file()]
+    if not present_art:
+        return
+
+    if len(present_art) != len(art_files):
+        missing = [p.name for p in art_files if not p.is_file()]
+        errors.append(f"{kid}: incomplete art pack (missing {', '.join(missing)})")
+    else:
+        sizes = {}
+        for p in art_files:
+            try:
+                sizes[p.name] = png_size(p)
+            except Exception as exc:
+                errors.append(str(exc))
+        if len(set(sizes.values())) > 1:
+            errors.append(f"{kid}: art pack PNG dimensions mismatch: {sizes}")
+
+    rects_path = kb_dir / "keyrects.json"
+    if not rects_path.is_file():
+        errors.append(f"{kid}: art pack present but keyrects.json is missing")
+        return
+    parsed, rects = read_json(rects_path, f"{kid}/keyrects.json", errors)
+    if parsed and (not isinstance(rects, dict) or not rects):
+        errors.append(f"{kid}/keyrects.json: must be a non-empty object")
 
 
 def main() -> int:
@@ -66,10 +104,8 @@ def main() -> int:
             errors.append(f"{kid}: missing manifest.json")
             continue
 
-        try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except Exception as exc:
-            errors.append(f"{kid}/manifest.json: invalid JSON ({exc})")
+        parsed, manifest = read_json(manifest_path, f"{kid}/manifest.json", errors)
+        if not parsed:
             continue
 
         if manifest.get("id") != kid:
@@ -94,36 +130,9 @@ def main() -> int:
 
         via_path = kb_dir / "via.json"
         if via_path.is_file():
-            try:
-                json.loads(via_path.read_text(encoding="utf-8"))
-            except Exception as exc:
-                errors.append(f"{kid}/via.json: invalid JSON ({exc})")
+            read_json(via_path, f"{kid}/via.json", errors)
 
-        art_files = [kb_dir / f for f in ("art_base.png", "art_slot.png", "art_glow.png", "art_normal.png")]
-        present_art = [p for p in art_files if p.is_file()]
-        if present_art:
-            if len(present_art) != 4:
-                missing = [p.name for p in art_files if not p.is_file()]
-                errors.append(f"{kid}: incomplete art pack (missing {', '.join(missing)})")
-            else:
-                sizes = {}
-                for p in art_files:
-                    try:
-                        sizes[p.name] = png_size(p)
-                    except Exception as exc:
-                        errors.append(str(exc))
-                if len(set(sizes.values())) > 1:
-                    errors.append(f"{kid}: art pack PNG dimensions mismatch: {sizes}")
-            rects_path = kb_dir / "keyrects.json"
-            if not rects_path.is_file():
-                errors.append(f"{kid}: art pack present but keyrects.json is missing")
-            else:
-                try:
-                    rects = json.loads(rects_path.read_text(encoding="utf-8"))
-                    if not isinstance(rects, dict) or not rects:
-                        errors.append(f"{kid}/keyrects.json: must be a non-empty object")
-                except Exception as exc:
-                    errors.append(f"{kid}/keyrects.json: invalid JSON ({exc})")
+        validate_art_pack(kb_dir, kid, errors)
 
     if errors:
         print("Preset validation FAILED:", file=sys.stderr)

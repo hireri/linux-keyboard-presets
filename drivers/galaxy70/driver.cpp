@@ -1,14 +1,11 @@
 // Galaxy 70 driver implementation: hidapi + sonix-feature (cable) + sonix-dongle (2.4 GHz).
 #include "driver.h"
 
-#include <cstdio>
-#include <cstdlib>
+#include <chrono>
 #include <cstring>
 #include <fstream>
 #include <hidapi/hidapi.h>
-#include <sstream>
 #include <thread>
-#include <chrono>
 
 namespace g70 {
 
@@ -24,13 +21,6 @@ const std::vector<Effect> &effects() {
     return v;
 }
 
-std::string readFile(const std::string &path) {
-    std::ifstream in(path, std::ios::binary);
-    std::ostringstream ss;
-    ss << in.rdbuf();
-    return ss.str();
-}
-
 namespace {
 
 constexpr uint16_t kVID = 0x05ac, kPID = 0x024f;
@@ -39,6 +29,7 @@ constexpr uint16_t kVID = 0x05ac, kPID = 0x024f;
 constexpr uint16_t kWiredPage = 0xFF13, kWiredUsage = 0x0001;
 constexpr int kPacket = 64;
 constexpr int kCmdDelayMs = 35;
+constexpr int kHandshakeAttempts = 3;
 constexpr uint8_t kStart = 0x18, kSave = 0x02, kFinish = 0xF0, kLightMode = 0x13;
 constexpr uint8_t kPerKeyRgb = 0x23, kReadPerKeyRgb = 0xF5, kCustomEffect = 0x80;
 constexpr int kTablePackets = 9;
@@ -46,41 +37,74 @@ constexpr int kTablePackets = 9;
 // ---- dongle protocol constants (sonix-dongle) ---------------------------------
 constexpr uint16_t kDonglePage = 0xFF60, kDongleUsage = 0x0061;
 constexpr int kFrame = 32, kFrameWire = 33, kBlocks = 20;
+constexpr int kXferTimeoutMs = 300;
+constexpr int kReadAckAttempts = 10;
+constexpr int kReadAckPollMs = 5;
+constexpr int kDescriptorMaxBytes = 4096;
 
 void sleepMs(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
+
+std::string narrowAscii(const wchar_t *text) {
+    std::string out;
+    if (!text) return out;
+    for (const wchar_t *q = text; *q; ++q) out += char(*q < 128 ? *q : '?');
+    return out;
+}
+
+hid_device *openInterface(const Interface &iface) {
+    hid_device *h = hid_open_path(iface.path.c_str());
+    if (!h) throw DeviceError("cannot open " + iface.path + " (udev rule for 05ac missing?)");
+    return h;
+}
+
+uint8_t frameChecksum(const std::string &frame) {
+    uint8_t sum = 0;
+    for (int i = 0; i < kFrame - 1; i++) sum += uint8_t(frame[i]);
+    return sum;
+}
 
 // ---- report descriptor parser -> total bits per direction ----------------------
 struct DescTotals { int inBits = 0, outBits = 0, featBits = 0; };
 
 DescTotals parseDescriptor(const std::vector<uint8_t> &d) {
-    DescTotals t;
+    DescTotals totals;
     size_t i = 0;
-    uint32_t rsize = 0, rcount = 0, rid = 0;
-    struct Frame { uint32_t s, c, id; };
+    uint32_t reportSize = 0, reportCount = 0;
+    struct Frame { uint32_t size, count; };
     std::vector<Frame> stack;
     while (i < d.size()) {
-        uint8_t b = d[i];
-        if (b == 0xFE) { size_t sz = i + 1 < d.size() ? d[i + 1] : 0; i += 3 + sz; continue; }
-        size_t size = b & 3; if (size == 3) size = 4;
-        int typ = (b >> 2) & 3, tag = b >> 4;
-        uint32_t val = 0;
-        for (size_t k = 0; k < size && i + 1 + k < d.size(); k++) val |= uint32_t(d[i + 1 + k]) << (8 * k);
-        i += 1 + size;
-        if (typ == 1) { // global
-            if (tag == 0x7) rsize = val;
-            else if (tag == 0x8) rid = val;
-            else if (tag == 0x9) rcount = val;
-            else if (tag == 0xA) stack.push_back({rsize, rcount, rid});
-            else if (tag == 0xB && !stack.empty()) { rsize = stack.back().s; rcount = stack.back().c; rid = stack.back().id; stack.pop_back(); }
-        } else if (typ == 0) { // main
-            uint32_t bits = rsize * rcount;
-            if (tag == 0x8) t.inBits += int(bits);
-            else if (tag == 0x9) t.outBits += int(bits);
-            else if (tag == 0xB) t.featBits += int(bits);
+        const uint8_t b = d[i];
+        if (b == 0xFE) {  // long item: 3-byte header, then `longSize` data bytes
+            const size_t longSize = i + 1 < d.size() ? d[i + 1] : 0;
+            i += 3 + longSize;
+            continue;
         }
-        (void)rid;
+        size_t itemSize = b & 3;
+        if (itemSize == 3) itemSize = 4;
+        const int type = (b >> 2) & 3;
+        const int tag = b >> 4;
+        uint32_t value = 0;
+        for (size_t k = 0; k < itemSize && i + 1 + k < d.size(); k++) {
+            value |= uint32_t(d[i + 1 + k]) << (8 * k);
+        }
+        i += 1 + itemSize;
+        if (type == 1) {  // global item (report size/count, push/pop)
+            if (tag == 0x7) reportSize = value;
+            else if (tag == 0x9) reportCount = value;
+            else if (tag == 0xA) stack.push_back({reportSize, reportCount});
+            else if (tag == 0xB && !stack.empty()) {
+                reportSize = stack.back().size;
+                reportCount = stack.back().count;
+                stack.pop_back();
+            }
+        } else if (type == 0) {  // main item (input/output/feature data)
+            const uint32_t bits = reportSize * reportCount;
+            if (tag == 0x8) totals.inBits += int(bits);
+            else if (tag == 0x9) totals.outBits += int(bits);
+            else if (tag == 0xB) totals.featBits += int(bits);
+        }
     }
-    return t;
+    return totals;
 }
 
 void readDescriptorInfo(const std::string &path, const std::string &node,
@@ -108,7 +132,7 @@ void readDescriptorInfo(const std::string &path, const std::string &node,
     if (!path.empty()) {
         hid_device *h = hid_open_path(path.c_str());
         if (h) {
-            std::vector<uint8_t> d(4096);
+            std::vector<uint8_t> d(kDescriptorMaxBytes);
             int n = hid_get_report_descriptor(h, d.data(), d.size());
             hid_close(h);
             if (n > 0) {
@@ -137,8 +161,7 @@ std::vector<Interface> list() {
         i.path = p->path ? p->path : "";
         auto slash = i.path.find_last_of('/');
         i.node = slash == std::string::npos ? i.path : i.path.substr(slash + 1);
-        if (p->product_string)
-            for (const wchar_t *q = p->product_string; *q; ++q) i.product += char(*q < 128 ? *q : '?');
+        i.product = narrowAscii(p->product_string);
         i.usagePage = p->usage_page;
         i.usage = p->usage;
         i.iface = p->interface_number;
@@ -175,9 +198,7 @@ std::string frame32(uint8_t a, uint8_t b, std::initializer_list<std::pair<int, u
     std::string f(kFrame, '\0');
     f[0] = char(a); f[1] = char(b);
     for (auto &kv : body) f[kv.first] = char(kv.second);
-    uint8_t sum = 0;
-    for (int i = 0; i < 31; i++) sum += uint8_t(f[i]);
-    f[31] = char(sum);
+    f[kFrame - 1] = char(frameChecksum(f));
     return f;
 }
 }  // namespace
@@ -187,10 +208,8 @@ std::unique_ptr<Wired> Wired::open() {
     for (const Interface &i : hid::list()) {
         if (i.usagePage == kWiredPage && i.usage == kWiredUsage &&
             (i.featBytes == 0 || i.featBytes == kPacket || i.featBytes == kPacket + 1)) {
-            hid_device *h = hid_open_path(i.path.c_str());
-            if (!h) throw DeviceError("cannot open " + i.path + " (udev rule for 05ac missing?)");
             auto w = std::unique_ptr<Wired>(new Wired());
-            w->h_ = h;
+            w->h_ = openInterface(i);
             return w;
         }
     }
@@ -210,6 +229,8 @@ std::string Wired::getRaw() {
 }
 
 std::string Wired::pick(const std::string &raw, uint8_t cmd) {
+    // Some firmware revisions include the report-ID byte in feature replies and some do not;
+    // remember whichever offset actually carries the reply header.
     auto tryAt = [&](int off) {
         return raw.size() > size_t(off + 1) && uint8_t(raw[off]) == 0x04 && uint8_t(raw[off + 1]) == cmd;
     };
@@ -230,13 +251,14 @@ void Wired::sendPacket(const uint8_t *p, size_t n) {
 void Wired::handshake(uint8_t cmd, uint8_t sub, uint8_t arg8, bool require) {
     std::string pkt(kPacket, '\0');
     pkt[0] = 0x04; pkt[1] = char(cmd); pkt[2] = char(sub); pkt[8] = char(arg8);
-    std::string last(kPacket, '\0');
-    for (int attempt = 0; attempt < 3; attempt++) {
+    std::string reply(kPacket, '\0');
+    for (int attempt = 0; attempt < kHandshakeAttempts; attempt++) {
         sendPacket(reinterpret_cast<const uint8_t *>(pkt.data()), pkt.size());
-        last = pick(getRaw(), cmd);
-        bool ack = uint8_t(last[0]) == 0x04 && uint8_t(last[1]) == cmd && uint8_t(last[3]) == 0x01;
-        if (ack) return;
-        if (uint8_t(last[3]) != 0xFF) break;   // 0xFF = busy, one more try
+        reply = pick(getRaw(), cmd);
+        const bool acknowledged =
+            uint8_t(reply[0]) == 0x04 && uint8_t(reply[1]) == cmd && uint8_t(reply[3]) == 0x01;
+        if (acknowledged) return;
+        if (uint8_t(reply[3]) != 0xFF) break;   // 0xFF = busy, one more try
     }
     if (require) throw DeviceError("no acknowledgement for command " + std::to_string(cmd));
 }
@@ -290,18 +312,18 @@ Table Wired::readPerKeyTable() {
     std::string pkt(kPacket, '\0');
     pkt[0] = 0x04; pkt[1] = char(kReadPerKeyRgb); pkt[8] = char(kTablePackets);
     sendPacket(reinterpret_cast<const uint8_t *>(pkt.data()), pkt.size());
-    bool acked = false;
+    bool acknowledged = false;
     std::string payload;
-    for (int i = 0; i < 10 && !acked; i++) {
-        sleepMs(5);
+    for (int attempt = 0; attempt < kReadAckAttempts && !acknowledged; attempt++) {
+        sleepMs(kReadAckPollMs);
         payload = pick(getRaw(), kReadPerKeyRgb);
-        acked = uint8_t(payload[3]) == 0x01;
+        acknowledged = uint8_t(payload[3]) == 0x01;
     }
-    if (!acked) throw DeviceError("read command not acknowledged");
+    if (!acknowledged) throw DeviceError("read command not acknowledged");
     Table t{};
-    for (int p = 0; p < kTablePackets; p++) {
+    for (int packetIndex = 0; packetIndex < kTablePackets; packetIndex++) {
         std::string raw = getRaw();
-        std::memcpy(t.data() + p * kPacket, raw.data() + offset_, kPacket);
+        std::memcpy(t.data() + packetIndex * kPacket, raw.data() + offset_, kPacket);
     }
     return t;
 }
@@ -312,10 +334,8 @@ std::unique_ptr<Dongle> Dongle::open() {
     for (const Interface &i : hid::list()) {
         if (i.usagePage == kDonglePage && i.usage == kDongleUsage &&
             (i.outBytes == 0 || i.outBytes == kFrame || i.outBytes == kFrame + 1)) {
-            hid_device *h = hid_open_path(i.path.c_str());
-            if (!h) throw DeviceError("cannot open " + i.path + " (udev rule for 05ac missing?)");
             auto d = std::unique_ptr<Dongle>(new Dongle());
-            d->h_ = h;
+            d->h_ = openInterface(i);
             return d;
         }
     }
@@ -333,7 +353,7 @@ std::string Dongle::xfer(const std::string &frame, bool wantReply) {
     if (!wantReply) return {};
     unsigned char rbuf[kFrameWire];
     std::memset(rbuf, 0, sizeof rbuf);
-    int n = hid_read_timeout(h_, rbuf, sizeof rbuf, 300);
+    int n = hid_read_timeout(h_, rbuf, sizeof rbuf, kXferTimeoutMs);
     if (n <= 0) return {};
     return std::string(reinterpret_cast<char *>(rbuf), size_t(n));
 }
@@ -352,11 +372,13 @@ void Dongle::applyPerKey(const std::map<int, Rgb> &slots, int brightness) {
     seq.push_back(frame32(0x20, 0x01, {}));
     seq.push_back(frame32(0x05, 0x10, {{3, 0x80}, {12, uint8_t(brightness & 0xFF)}, {17, 0xAA}, {18, 0x55}}));
     for (int block = 0; block < kBlocks; block++) {
+        // Block 0 has a 7-byte header and carries slots 1..6; later blocks use a 3-byte
+        // header and carry 7 slots each.
         std::string f(kFrame, '\0');
         f[0] = 0x14; f[1] = 0x1C; f[2] = char(block);
-        int start = block == 0 ? 1 : 7 * block;
-        int count = block == 0 ? 6 : 7;
-        int off0 = block == 0 ? 7 : 3;
+        const int start = block == 0 ? 1 : 7 * block;
+        const int count = block == 0 ? 6 : 7;
+        const int off0 = block == 0 ? 7 : 3;
         for (int s = 0; s < count; s++) {
             auto it = slots.find(start + s);
             if (it == slots.end()) continue;
@@ -364,9 +386,7 @@ void Dongle::applyPerKey(const std::map<int, Rgb> &slots, int brightness) {
             f[off] = char(start + s);
             f[off + 1] = char(it->second.r); f[off + 2] = char(it->second.g); f[off + 3] = char(it->second.b);
         }
-        uint8_t sum = 0;
-        for (int i = 0; i < 31; i++) sum += uint8_t(f[i]);
-        f[31] = char(sum);
+        f[kFrame - 1] = char(frameChecksum(f));
         seq.push_back(f);
     }
     seq.push_back(frame32(0x14, 0x10, {{2, char(kBlocks)}, {17, 0xAA}, {18, 0x55}}));

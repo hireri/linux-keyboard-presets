@@ -4,7 +4,6 @@
 #include "driver.h"
 
 #include <algorithm>
-#include <array>
 #include <map>
 #include <string>
 #include <vector>
@@ -57,25 +56,25 @@ public:
 
     Json probe(const Json &params) {
         maybeLoadLayoutFromPreset(params);
-        const g70::hid::Link l = g70::hid::probe();
-        link_ = l;
+        const g70::hid::Link detectedLink = g70::hid::probe();
+        link_ = detectedLink;
         bool connected = false;
 
-        if (l == g70::hid::Link::Wired) {
+        if (detectedLink == g70::hid::Link::Wired) {
             battery_ = -1;
             try {
-                if (auto w = g70::Wired::open()) {
-                    w->connect();
+                if (auto wired = g70::Wired::open()) {
+                    wired->connect();
                     connected = true;
                 }
             } catch (...) {
                 link_ = g70::hid::Link::None;
             }
-        } else if (l == g70::hid::Link::Dongle) {
+        } else if (detectedLink == g70::hid::Link::Dongle) {
             try {
-                if (auto d = g70::Dongle::open()) {
-                    if (auto b = d->battery()) {
-                        battery_ = *b;
+                if (auto dongle = g70::Dongle::open()) {
+                    if (auto percent = dongle->battery()) {
+                        battery_ = *percent;
                         connected = true;
                     }
                 }
@@ -87,110 +86,108 @@ public:
             battery_ = -1;
         }
 
-        Json res = Json::object();
-        res["connected"] = connected;
-        res["info"] = buildInfo();
-        return res;
+        Json result = Json::object();
+        result["connected"] = connected;
+        result["info"] = buildInfo();
+        return result;
     }
 
     Json effects() const {
         Json arr = Json::array();
-        for (const auto &e : g70::effects()) {
-            Json o = Json::object();
-            o["id"] = e.id;
-            o["name"] = e.name;
-            o["isOff"] = (e.id == 0);
-            o["alwaysRainbow"] = (e.id == 6 || e.id == 8);
-            o["usesSpeed"] = (e.id != 0 && e.id != 1);
-            o["usesDirection"] = (e.id == 5 || e.id == 10 || e.id == 11 || e.id == 16 || e.id == 18);
-            o["isReactive"] = (e.id == 2 || e.id == 3 || e.id == 13 || e.id == 14 || e.id == 15);
+        for (const auto &effect : g70::effects()) {
+            Json entry = Json::object();
+            entry["id"] = effect.id;
+            entry["name"] = effect.name;
+            entry["isOff"] = (effect.id == 0);
+            entry["alwaysRainbow"] = (effect.id == 6 || effect.id == 8);
+            entry["usesSpeed"] = (effect.id != 0 && effect.id != 1);
+            entry["usesDirection"] =
+                (effect.id == 5 || effect.id == 10 || effect.id == 11 || effect.id == 16 || effect.id == 18);
+            entry["isReactive"] =
+                (effect.id == 2 || effect.id == 3 || effect.id == 13 || effect.id == 14 || effect.id == 15);
             // PreviewKind: 0 = None, 1 = Off, 2 = Solid
-            o["preview"] = (e.id == 0) ? 1 : (e.id == 1 ? 2 : 0);
-            arr.push(std::move(o));
+            entry["preview"] = (effect.id == 0) ? 1 : (effect.id == 1 ? 2 : 0);
+            arr.push(std::move(entry));
         }
         return arr;
     }
 
     Json readBattery() {
         if (link_ == g70::hid::Link::Dongle) {
-            if (auto d = g70::Dongle::open()) {
-                if (auto b = d->battery()) battery_ = *b;
+            if (auto dongle = g70::Dongle::open()) {
+                if (auto percent = dongle->battery()) battery_ = *percent;
             }
         }
-        Json res = Json::object();
-        res["battery"] = battery_;
-        return res;
+        Json result = Json::object();
+        result["battery"] = battery_;
+        return result;
     }
 
     Json applyPerKey(const Json &params) {
         const Json &colors = params.get("colors");
         const int brightness = params.get("brightness").asInt(5);
         std::map<int, g70::Rgb> slots;
-        const size_t n = std::min(layout_.size(), colors.arr.size());
-        for (size_t i = 0; i < n; ++i) {
-            const Json &c = colors.arr[i];
-            if (c.isArray() && c.arr.size() >= 3) {
-                slots[layout_[i].slot] = {
-                    uint8_t(c.arr[0].asInt()),
-                    uint8_t(c.arr[1].asInt()),
-                    uint8_t(c.arr[2].asInt())
+        const size_t keyCount = std::min(layout_.size(), colors.arr.size());
+        for (size_t keyIndex = 0; keyIndex < keyCount; ++keyIndex) {
+            const Json &color = colors.arr[keyIndex];
+            if (color.isArray() && color.arr.size() >= 3) {
+                slots[layout_[keyIndex].slot] = {
+                    uint8_t(color.arr[0].asInt()),
+                    uint8_t(color.arr[1].asInt()),
+                    uint8_t(color.arr[2].asInt())
                 };
             }
         }
-        if (auto w = g70::Wired::open()) {
-            w->connect();
-            w->applyPerKey(slots, brightness);
-        } else if (auto d = g70::Dongle::open()) {
-            d->applyPerKey(slots, brightness);
+        if (auto wired = g70::Wired::open()) {
+            wired->connect();
+            wired->applyPerKey(slots, brightness);
+        } else if (auto dongle = g70::Dongle::open()) {
+            dongle->applyPerKey(slots, brightness);
         } else {
             throw g70::DeviceError("Galaxy 70 not connected");
         }
-        Json res = Json::object();
-        res["ok"] = true;
-        return res;
+        return lk_rpc::okResult();
     }
 
     Json readPerKey() {
-        auto w = g70::Wired::open();
-        if (!w) throw g70::DeviceError("Per-key readback requires a USB cable");
-        w->connect();
-        const g70::Table tbl = w->readPerKeyTable();
-        Json arr = Json::array();
-        for (const auto &k : layout_) {
-            const int s = k.slot;
-            Json c = Json::array();
-            if (s >= 0 && s < g70::kSlots) {
-                c.push(int(tbl[size_t(s) * 4 + 1]));
-                c.push(int(tbl[size_t(s) * 4 + 2]));
-                c.push(int(tbl[size_t(s) * 4 + 3]));
+        auto wired = g70::Wired::open();
+        if (!wired) throw g70::DeviceError("Per-key readback requires a USB cable");
+        wired->connect();
+        const g70::Table table = wired->readPerKeyTable();
+        Json colors = Json::array();
+        for (const auto &key : layout_) {
+            const int slot = key.slot;
+            Json rgb = Json::array();
+            if (slot >= 0 && slot < g70::kSlots) {
+                rgb.push(int(table[size_t(slot) * 4 + 1]));
+                rgb.push(int(table[size_t(slot) * 4 + 2]));
+                rgb.push(int(table[size_t(slot) * 4 + 3]));
             } else {
-                c.push(0); c.push(0); c.push(0);
+                rgb.push(0); rgb.push(0); rgb.push(0);
             }
-            arr.push(std::move(c));
+            colors.push(std::move(rgb));
         }
-        Json res = Json::object();
-        res["colors"] = std::move(arr);
-        return res;
+        Json result = Json::object();
+        result["colors"] = std::move(colors);
+        return result;
     }
 
     Json applyEffect(const Json &params) {
-        auto w = g70::Wired::open();
-        if (!w) throw g70::DeviceError("Built-in effects require a USB cable");
-        w->connect();
+        auto wired = g70::Wired::open();
+        if (!wired) throw g70::DeviceError("Built-in effects require a USB cable");
+        wired->connect();
         const int effectId = params.get("effectId").asInt(1);
-        const Json &col = params.get("color");
+        const Json &color = params.get("color");
         g70::Rgb rgb{255, 255, 255};
-        if (col.isArray() && col.arr.size() >= 3) {
-            rgb = {uint8_t(col.arr[0].asInt()), uint8_t(col.arr[1].asInt()), uint8_t(col.arr[2].asInt())};
+        if (color.isArray() && color.arr.size() >= 3) {
+            rgb = {uint8_t(color.arr[0].asInt()), uint8_t(color.arr[1].asInt()), uint8_t(color.arr[2].asInt())};
         }
-        w->setEffect(effectId, rgb,
-                     params.get("brightness").asInt(5),
-                     params.get("speed").asInt(3),
-                     params.get("direction").asInt(0),
-                     params.get("colorful").asBool(false));
-        Json res = Json::object();
-        res["ok"] = true;
-        return res;
+        wired->setEffect(effectId, rgb,
+                         params.get("brightness").asInt(5),
+                         params.get("speed").asInt(3),
+                         params.get("direction").asInt(0),
+                         params.get("colorful").asBool(false));
+        return lk_rpc::okResult();
     }
 
     const std::vector<lk_rpc::KeySpec> &layout() const { return layout_; }
