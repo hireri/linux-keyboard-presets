@@ -2,7 +2,7 @@
 
 Each keyboard in `linux-keyboard-presets` lives under `keyboards/<vid>_<pid>/` (lowercase 4-digit hex USB Vendor ID and Product ID).
 
-For QMK/VIA boards, drop in a standard `via.json` (no custom layout format needed). For OEM / Hall-Effect protocols (`bytetech_he`, `galaxy70`, etc.) where no upstream VIA definition exists, pair `manifest.json` with `layout.json`.
+For QMK/VIA boards, drop in a standard `via.json` (no custom layout format needed). For OEM / Hall-Effect / HID++ protocols (`bytetech_he`, `galaxy70`, `logitech_hidpp`, etc.) where no upstream VIA definition exists, pair `manifest.json` with `layout.json`.
 
 ---
 
@@ -12,7 +12,7 @@ Required fields:
 - `id`: `"<vid>_<pid>"` matching the folder name (e.g. `"372e_103e"`).
 - `name`: Display name (e.g. `"AULA HERO 68 HE"`).
 - `vendorId`, `productId`: 4-digit hex strings with `0x` prefix (e.g. `"0x372e"`, `"0x103e"`).
-- `backend`: Protocol engine name implemented in `linux-keyboards` (`"via"`, `"bytetech_he"`, `"galaxy70"`).
+- `backend`: Protocol engine name implemented in `linux-keyboards` (`"via"`, `"bytetech_he"`, `"galaxy70"`, `"logitech_hidpp"`).
 
 Optional blocks:
 - `hid`: `{ "usagePage": "0xff60", "usage": "0x0061", "reportId": 9, "reportLength": 64 }` — HID interface selector used by preset-driven backends.

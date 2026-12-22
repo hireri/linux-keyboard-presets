@@ -521,16 +521,15 @@ public:
             return a.score > b.score;
         });
 
-        std::set<std::pair<uint16_t, int>> triedIfaces;
+        std::set<std::string> triedPaths;
         for (const auto &cand : candidates) {
             const bool hasVeryLong =
                 (cand.usage == kUsageVeryLong || cand.usage == 0x0602 || cand.usage == 0x0604 ||
                  findLegacyGSeries(cand.pid) != nullptr);
-            auto key = std::make_pair(cand.pid, cand.interfaceNumber);
-            if (!cand.isBluetooth && triedIfaces.count(key)) continue;
+            if (triedPaths.count(cand.path)) continue;
 
             if (!session_.openPath(cand.path, hasVeryLong)) continue;
-            if (!cand.isBluetooth) triedIfaces.insert(key);
+            triedPaths.insert(cand.path);
 
             const bool receiver = isReceiverPid(cand.pid) && !cand.isBluetooth;
             std::vector<uint8_t> indicesToTry;
@@ -576,16 +575,18 @@ public:
 
             // Fallback for wired legacy G-series (G910, G810, G610, G410, G Pro, G512/G513)
             // which use fixed direct HID++ RGB packets on interface 1 without answering IRoot::ping
-            if (const LegacyGSeriesSpec *leg = findLegacyGSeries(cand.pid)) {
-                legacySpec_ = leg;
-                devIdx_ = kDevWired;
-                usbPid_ = cand.pid;
-                wirelessPid_ = cand.pid;
-                transport_ = "wired";
-                deviceName_ = leg->name;
-                selectPresetForDevice();
-                connected_ = true;
-                return probeResult(true);
+            if (cand.interfaceNumber == 1) {
+                if (const LegacyGSeriesSpec *leg = findLegacyGSeries(cand.pid)) {
+                    legacySpec_ = leg;
+                    devIdx_ = kDevWired;
+                    usbPid_ = cand.pid;
+                    wirelessPid_ = cand.pid;
+                    transport_ = "wired";
+                    deviceName_ = leg->name;
+                    selectPresetForDevice();
+                    connected_ = true;
+                    return probeResult(true);
+                }
             }
 
             session_.close();
@@ -615,9 +616,10 @@ public:
                 {0, "Off",       true,  false, false, false, false, 1},
                 {1, "Static",    false, false, false, false, false, 2},
                 {2, "Breathing", false, false, false, false, false, 8},
-                {3, "Reaction",  false, false, false, false, true,  3},
-                {4, "Random",    false, false, false, false, false, 5},
-                {5, "Waves",     false, false, false, false, false, 11},
+                {3, "Contrast",  false, false, false, false, false, 2},
+                {4, "Reaction",  false, false, false, false, true,  3},
+                {5, "Random",    false, false, false, false, false, 5},
+                {6, "Waves",     false, false, false, false, false, 11},
             };
             Json arr = Json::array();
             for (const auto &e : kMxEffects) {
@@ -718,29 +720,32 @@ public:
             return lk_rpc::okResult();
         }
 
-        enableSoftwareLightingControl(true);
-
         if (hasFeature(kFeatPerKeyV2)) {
+            enableSoftwareLightingControl(true);
             applyPerKeyV2(entries);
             return lk_rpc::okResult();
         }
         if (hasFeature(kFeatPerKeyV1)) {
+            enableSoftwareLightingControl(true);
             applyPerKeyV1(entries);
             return lk_rpc::okResult();
         }
 
         // G213 Prodigy 5-zone horizontal RGB mapping via 0x8070
         if (isG213Pid(wirelessPid_) && hasFeature(kFeatColorLedEffects) && !entries.empty()) {
+            enableSoftwareLightingControl(false);
             applyFiveZoneRgb(entries);
             return lk_rpc::okResult();
         }
 
         // Fallback: average color via 0x8071 / 0x8070 solid effect
+        // (sumR/G/B are already scaled by brightness, so pass brightness=5 to avoid double scaling)
         if (n > 0 && hasRgbFeature()) {
+            enableSoftwareLightingControl(false);
             const uint8_t avgR = uint8_t(sumR / n);
             const uint8_t avgG = uint8_t(sumG / n);
             const uint8_t avgB = uint8_t(sumB / n);
-            applyEffectInternal(1, avgR, avgG, avgB, brightness, 3, 0);
+            applyEffectInternal(1, avgR, avgG, avgB, 5, 3, 0);
             return lk_rpc::okResult();
         }
 
@@ -1083,15 +1088,20 @@ private:
         std::string name;
         name.reserve(totalLen);
         while (name.size() < totalLen) {
+            const size_t prevSize = name.size();
             auto chunk = session_.request(devIdx_, fName.index, 1, {uint8_t(name.size())}, 250);
             if (!chunk || chunk->empty()) break;
             const size_t take = std::min(chunk->size(), totalLen - name.size());
+            bool hitNull = false;
             for (size_t i = 0; i < take; ++i) {
                 const char c = char((*chunk)[i]);
-                if (c == '\0') break;
+                if (c == '\0') {
+                    hitNull = true;
+                    break;
+                }
                 name.push_back(c);
             }
-            if (take == 0) break;
+            if (hitNull || name.size() == prevSize) break;
         }
         return name.empty() ? "Logitech Keyboard" : name;
     }
@@ -1332,18 +1342,34 @@ private:
                                   {uint8_t(enabled ? 0x01 : 0x00), 0x03, mxEff, level},
                                   350, &err)) {
                 // Older 0x1982 v0..v2 only takes [enabled, options] + func 3 setLevel
-                session_.request(devIdx_, fIdx, 1, {uint8_t(enabled ? 0x01 : 0x00), 0x03}, 300);
-                if (enabled) session_.request(devIdx_, fIdx, 3, {level}, 300);
+                std::string fallbackErr;
+                if (!session_.request(devIdx_, fIdx, 1, {uint8_t(enabled ? 0x01 : 0x00), 0x03}, 300, &fallbackErr)) {
+                    throw std::runtime_error("Failed to update MX backlight: " + fallbackErr);
+                }
+                if (enabled && !session_.request(devIdx_, fIdx, 3, {level}, 300, &fallbackErr)) {
+                    throw std::runtime_error("Failed to set MX backlight level: " + fallbackErr);
+                }
             }
             return;
         }
 
         if (hasFeature(kFeatBacklightV3)) {
             const uint8_t fIdx = featIdx(kFeatBacklightV3);
-            // 0x1983 func 1: setBacklightConfig(enabled, options, effect)
-            session_.request(devIdx_, fIdx, 1,
-                             {uint8_t(enabled ? 0x01 : 0x00), 0x03, uint8_t(std::clamp(effectId - 1, 0, 5))},
-                             350);
+            const uint8_t mxEff = uint8_t(std::clamp(effectId - 1, 0, 5));
+            std::string err;
+            if (!session_.request(devIdx_, fIdx, 1,
+                                  {uint8_t(enabled ? 0x01 : 0x00), 0x03, mxEff, level},
+                                  350, &err)) {
+                std::string fallbackErr;
+                if (!session_.request(devIdx_, fIdx, 1,
+                                      {uint8_t(enabled ? 0x01 : 0x00), 0x03, mxEff},
+                                      350, &fallbackErr)) {
+                    throw std::runtime_error("Failed to update MX backlight (v3): " + fallbackErr);
+                }
+                if (enabled) {
+                    session_.request(devIdx_, fIdx, 3, {level}, 300);
+                }
+            }
             return;
         }
     }
@@ -1418,7 +1444,10 @@ private:
                     break;
                 }
                 p[14] = 0x01;  // Persistent flag on supported 0x8071 firmware
-                session_.request(devIdx_, fIdx, 1, p, 350);
+                std::string err;
+                if (!session_.request(devIdx_, fIdx, 1, p, 350, &err) && cluster == 0) {
+                    throw std::runtime_error("Failed to apply Lightsync RGB effect: " + err);
+                }
             }
             return;
         }
@@ -1436,10 +1465,15 @@ private:
             const uint8_t wpHi = uint8_t((wavePeriod >> 8) & 0xFF);
             const uint8_t wpLo = uint8_t(wavePeriod & 0xFF);
 
-            // Query zone count from 0x8070 func 0 (default 2: keys + logo)
-            int zoneCount = 2;
-            if (auto zInfo = session_.request(devIdx_, fIdx, 0, {}, 250); zInfo && !zInfo->empty()) {
-                zoneCount = std::clamp(int((*zInfo)[0]), 1, 6);
+            // Query zone count from 0x8070 func 0 (default 2: keys + logo).
+            // On G213 Prodigy, zone 0 controls all 5 key zones together; writing zones 1..5
+            // afterwards would clobber Wave with Color Cycle.
+            int zoneCount = 1;
+            if (!isG213Pid(wirelessPid_)) {
+                zoneCount = 2;
+                if (auto zInfo = session_.request(devIdx_, fIdx, 0, {}, 250); zInfo && !zInfo->empty()) {
+                    zoneCount = std::clamp(int((*zInfo)[0]), 1, 6);
+                }
             }
             // Apply to all zones (0 = keys, 1 = G-logo/badge, ...)
             for (int zone = 0; zone < zoneCount; ++zone) {
@@ -1522,7 +1556,10 @@ private:
             p[0] = uint8_t(z + 1);  // G213 zones are 1..5
             p[1] = 0x01;            // Fixed
             p[2] = r; p[3] = g; p[4] = b;
-            session_.request(devIdx_, fIdx, 3, p, 250);
+            std::string err;
+            if (!session_.request(devIdx_, fIdx, 3, p, 250, &err)) {
+                throw std::runtime_error("Failed to apply 5-zone RGB: " + err);
+            }
         }
     }
 
@@ -1543,11 +1580,17 @@ private:
                 payload.push_back(e.b);
             }
             if (batch < keysPerPkt) payload.push_back(0xFF);
-            session_.request(devIdx_, fIdx, 1, payload, 250);
+            std::string err;
+            if (!session_.request(devIdx_, fIdx, 1, payload, 250, &err)) {
+                throw std::runtime_error("Failed to write per-key RGB (v2): " + err);
+            }
         }
 
-        if (!session_.request(devIdx_, fIdx, 6, {0x00}, 300)) {
-            session_.request(devIdx_, fIdx, 4, {0x00}, 300);
+        std::string commitErr;
+        if (!session_.request(devIdx_, fIdx, 6, {0x00}, 300, &commitErr)) {
+            if (!session_.request(devIdx_, fIdx, 4, {0x00}, 300, &commitErr)) {
+                throw std::runtime_error("Failed to commit per-key RGB (v2): " + commitErr);
+            }
         }
     }
 
@@ -1582,7 +1625,10 @@ private:
                     payload.push_back(list[i + j][2]);
                     payload.push_back(list[i + j][3]);
                 }
-                session_.request(devIdx_, fIdx, 3, payload, 250, nullptr, true);
+                std::string err;
+                if (!session_.request(devIdx_, fIdx, 3, payload, 250, &err, true)) {
+                    throw std::runtime_error("Failed to write per-key RGB (v1): " + err);
+                }
             }
         };
 
@@ -1600,7 +1646,10 @@ private:
         }
 
         // Commit frame (func 5 on 0x8080)
-        session_.request(devIdx_, fIdx, 5, {0x00}, 300);
+        std::string commitErr;
+        if (!session_.request(devIdx_, fIdx, 5, {0x00}, 300, &commitErr)) {
+            throw std::runtime_error("Failed to commit per-key RGB (v1): " + commitErr);
+        }
     }
 
     // Legacy G-series (G910 / G810 / G610 / G410 / G Pro / G512 / G513) direct per-key RGB
@@ -1694,13 +1743,13 @@ private:
             pkt[11] = pHi; pkt[12] = pLo;
             pkt[13] = pct;
             break;
-        case 4:  // Wave
+        case 4:  // Wave (matches 0x8070: p[8]=periodLo, p[9]=dir, p[10]=intensity, p[11]=periodHi)
         default:
             pkt[5] = 0x04;
-            pkt[11] = pLo;
-            pkt[12] = uint8_t(direction == 0 ? 0x01 : 0x06);
-            pkt[13] = pct;
-            pkt[14] = pHi;
+            pkt[12] = pLo;
+            pkt[13] = uint8_t(direction == 0 ? 0x01 : 0x06);
+            pkt[14] = pct;
+            pkt[15] = pHi;
             break;
         }
         if (!session_.sendRaw(pkt, 80)) {

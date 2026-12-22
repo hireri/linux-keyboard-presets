@@ -31,4 +31,4 @@ All features are discovered dynamically via `IRoot` (`0x0000`):
    - Test **Battery**, **Polling Rate**, **Game Mode / Win Lock**, **Mac Mode**, and **Profile** selector (whichever your board exposes)
 4. **If something misbehaves on a specific model**:
    - Ensure udev permissions allow user read/write on `/dev/hidraw*` for `046d:*` (same as Solaar / OpenRGB).
-   - Capture `./tools/probe_hid.sh` output and the JSON output of step 2 to attach to the PR/issue.
+   - Capture `./tools/probe_hid.sh` output (from the `linux-keyboards` repo) and the JSON output of step 2 to attach to the PR/issue.
