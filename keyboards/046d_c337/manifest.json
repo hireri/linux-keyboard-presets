@@ -1,0 +1,29 @@
+{
+  "id": "046d_c337",
+  "name": "Logitech G810 Orion Spectrum",
+  "vendorId": "0x046d",
+  "productId": "0xc337",
+  "backend": "logitech_hidpp",
+  "keys": 104,
+  "hid": {
+    "usagePage": "0xff00",
+    "usage": "0x0002",
+    "reportId": 17,
+    "reportLength": 20
+  },
+  "capabilities": {
+    "perKeyRgb": true,
+    "effects": true,
+    "keymap": false,
+    "readBack": false,
+    "battery": false,
+    "pollingRate": false,
+    "profiles": 0
+  },
+  "specs": {
+    "layout": "Full-Size ANSI (104 keys)",
+    "connectivity": "USB Wired",
+    "switches": "Romer-G Mechanical",
+    "lighting": "Per-Key RGB (HID++ 2.0)"
+  }
+}

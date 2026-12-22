@@ -1,0 +1,35 @@
+{
+  "id": "046d_c34b",
+  "name": "Logitech G515 Lightspeed TKL",
+  "vendorId": "0x046d",
+  "productId": "0xc34b",
+  "backend": "logitech_hidpp",
+  "keys": 87,
+  "hid": {
+    "usagePage": "0xff00",
+    "usage": "0x0002",
+    "reportId": 17,
+    "reportLength": 20
+  },
+  "capabilities": {
+    "perKeyRgb": true,
+    "effects": true,
+    "keymap": false,
+    "readBack": false,
+    "battery": true,
+    "pollingRate": true,
+    "profiles": 3,
+    "pollingRates": [
+      125,
+      250,
+      500,
+      1000
+    ]
+  },
+  "specs": {
+    "layout": "TKL (87 keys)",
+    "connectivity": "LIGHTSPEED 2.4 GHz / Bluetooth / USB Wired",
+    "switches": "GL Low-Profile Mechanical",
+    "lighting": "LIGHTSYNC Per-Key RGB (HID++ 2.0)"
+  }
+}

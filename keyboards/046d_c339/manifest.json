@@ -1,0 +1,29 @@
+{
+  "id": "046d_c339",
+  "name": "Logitech G Pro",
+  "vendorId": "0x046d",
+  "productId": "0xc339",
+  "backend": "logitech_hidpp",
+  "keys": 87,
+  "hid": {
+    "usagePage": "0xff00",
+    "usage": "0x0002",
+    "reportId": 17,
+    "reportLength": 20
+  },
+  "capabilities": {
+    "perKeyRgb": true,
+    "effects": true,
+    "keymap": false,
+    "readBack": false,
+    "battery": false,
+    "pollingRate": false,
+    "profiles": 1
+  },
+  "specs": {
+    "layout": "TKL (87 keys)",
+    "connectivity": "USB Wired",
+    "switches": "GX / Romer-G Mechanical",
+    "lighting": "LIGHTSYNC Per-Key RGB (HID++ 2.0)"
+  }
+}
