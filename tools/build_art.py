@@ -30,6 +30,11 @@ import numpy as np
 from PIL import Image
 from scipy import ndimage as ndi
 
+GALAXY70_ID = "05ac_024f"
+GALAXY70_KEY_COUNT = 82
+DEFAULT_WIDTH = 1596
+MIN_KEY_COMPONENT_AREA = 300
+
 # Galaxy 70 (05ac_024f) physical row-to-LED-slot table (left to right, 6 rows = 82 keys).
 GALAXY70_SLOTS = [
     [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 112],
@@ -41,11 +46,27 @@ GALAXY70_SLOTS = [
 ]
 
 
+def load_source_layer(src_dir, filename, mode, size):
+    path = os.path.join(src_dir, filename)
+    if not os.path.exists(path):
+        return None
+    with Image.open(path) as img:
+        return img.convert(mode).resize(size, Image.Resampling.LANCZOS)
+
+
 def load_manifest(preset_dir):
     path = os.path.join(preset_dir, "manifest.json")
     if os.path.exists(path):
-        with open(path) as f:
-            return json.load(f)
+        try:
+            with open(path) as f:
+                data = json.load(f)
+        except json.JSONDecodeError as exc:
+            print(f"ERROR: invalid JSON in {path}: {exc}", file=sys.stderr)
+            sys.exit(1)
+        if not isinstance(data, dict):
+            print(f"ERROR: {path} must contain a JSON object", file=sys.stderr)
+            sys.exit(1)
+        return data
     return {}
 
 
@@ -112,7 +133,7 @@ def synthesize_glow_core(slotmap, inside_body, led_orientation):
 
 def main():
     parser = argparse.ArgumentParser(description="Build Linux Keyboards preset textures from source layers.")
-    parser.add_argument("preset_dir", nargs="?", default="keyboards/05ac_024f",
+    parser.add_argument("preset_dir", nargs="?", default=f"keyboards/{GALAXY70_ID}",
                         help="Path to preset folder (default: keyboards/05ac_024f)")
     args = parser.parse_args()
 
@@ -129,132 +150,140 @@ def main():
             print(f"[{dev_id}] ERROR: missing required file {req}", file=sys.stderr)
             sys.exit(1)
 
-    base_raw = Image.open(base_path).convert("RGBA")
-    W = int(manifest.get("width", 1596))
-    H = int(manifest.get("height", 0))
-    if H <= 0:
-        H = max(128, int(round(W * base_raw.height / max(1, base_raw.width))))
-        print(f"[{dev_id}] auto-computed size from base.png: {W}x{H}")
+    with Image.open(base_path) as base_img_file:
+        base_raw = base_img_file.convert("RGBA")
+    width = int(manifest.get("width", DEFAULT_WIDTH))
+    height = int(manifest.get("height", 0))
+    if height <= 0:
+        height = max(128, int(round(width * base_raw.height / max(1, base_raw.width))))
+        print(f"[{dev_id}] auto-computed size from base.png: {width}x{height}")
 
-    base = base_raw.resize((W, H), Image.Resampling.LANCZOS)
-    idm = Image.open(idmap_path).convert("RGBA").resize((W, H), Image.Resampling.BILINEAR)
+    base_img = base_raw.resize((width, height), Image.Resampling.LANCZOS)
+    with Image.open(idmap_path) as idmap_img_file:
+        idmap_img = idmap_img_file.convert("RGBA").resize((width, height), Image.Resampling.BILINEAR)
 
-    keys_path = os.path.join(src_dir, "keys.png")
-    keys = Image.open(keys_path).convert("RGBA").resize((W, H), Image.Resampling.LANCZOS) if os.path.exists(keys_path) else None
+    size = (width, height)
+    keys_img = load_source_layer(src_dir, "keys.png", "RGBA", size)
+    glow_img = load_source_layer(src_dir, "glow.png", "RGBA", size)
+    normal_img = load_source_layer(src_dir, "normal.png", "RGB", size)
+    mask_img = load_source_layer(src_dir, "mask.png", "L", size)
+    if mask_img is None:
+        mask_img = load_source_layer(src_dir, "mask.jpeg", "L", size)
 
-    glow_path = os.path.join(src_dir, "glow.png")
-    glw = Image.open(glow_path).convert("RGBA").resize((W, H), Image.Resampling.LANCZOS) if os.path.exists(glow_path) else None
-
-    normal_path = os.path.join(src_dir, "normal.png")
-    nrm = Image.open(normal_path).convert("RGB").resize((W, H), Image.Resampling.LANCZOS) if os.path.exists(normal_path) else None
-
-    mask_path = os.path.join(src_dir, "mask.png")
-    if not os.path.exists(mask_path):
-        mask_path = os.path.join(src_dir, "mask.jpeg")
-    msk = Image.open(mask_path).convert("L").resize((W, H), Image.Resampling.LANCZOS) if os.path.exists(mask_path) else None
-
-    a = np.asarray(idm).astype(np.int32)
-    rgb, al = a[..., :3], a[..., 3]
-    mask = (al > 128) & ((rgb.max(axis=-1) - rgb.min(axis=-1) > 20) | (rgb.mean(axis=-1) < 200))
-    lab, n = ndi.label(mask)
-    sizes = np.bincount(lab.ravel())
-    comps = [i for i in range(1, n + 1) if sizes[i] > 300]
+    idm_pixels = np.asarray(idmap_img).astype(np.int32)
+    idm_rgb, idm_alpha = idm_pixels[..., :3], idm_pixels[..., 3]
+    mask = (idm_alpha > 128) & (
+        (idm_rgb.max(axis=-1) - idm_rgb.min(axis=-1) > 20) | (idm_rgb.mean(axis=-1) < 200)
+    )
+    label_map, label_count = ndi.label(mask)
+    sizes = np.bincount(label_map.ravel())
+    comps = [i for i in range(1, label_count + 1) if sizes[i] > MIN_KEY_COMPONENT_AREA]
     print(f"[{dev_id}] key components detected: {len(comps)}")
     if not comps:
         print(f"[{dev_id}] ERROR: no keycap blobs detected in idmap.png", file=sys.stderr)
         sys.exit(1)
 
-    objs = ndi.find_objects(lab)
+    objects = ndi.find_objects(label_map)
     info = []
     for i in comps:
-        sl = objs[i - 1]
-        ys, xs = np.nonzero(lab[sl] == i)
-        cy = sl[0].start + ys.mean()
-        cx = sl[1].start + xs.mean()
+        bbox = objects[i - 1]
+        ys, xs = np.nonzero(label_map[bbox] == i)
+        cy = bbox[0].start + ys.mean()
+        cx = bbox[1].start + xs.mean()
         info.append({"id": i, "cx": cx, "cy": cy,
-                     "y0": sl[0].start, "y1": sl[0].stop, "x0": sl[1].start, "x1": sl[1].stop})
-    info.sort(key=lambda d: d["cy"])
+                     "y0": bbox[0].start, "y1": bbox[0].stop, "x0": bbox[1].start, "x1": bbox[1].stop})
+    info.sort(key=lambda key_info: key_info["cy"])
 
-    use_g70 = (dev_id == "05ac_024f" and len(comps) == 82)
+    use_g70 = (dev_id == GALAXY70_ID and len(comps) == GALAXY70_KEY_COUNT)
     num_rows = len(GALAXY70_SLOTS) if use_g70 else int(manifest.get("rows", 5))
     num_rows = max(1, min(num_rows, len(info)))
-    ys = [d["cy"] for d in info]
+    ys = [key_info["cy"] for key_info in info]
     gaps = sorted(range(len(ys) - 1), key=lambda k: ys[k + 1] - ys[k], reverse=True)[:max(0, num_rows - 1)]
     bounds = sorted(gaps)
     rows = []
     start = 0
-    for b in bounds:
-        rows.append(info[start:b + 1])
-        start = b + 1
+    for bound in bounds:
+        rows.append(info[start:bound + 1])
+        start = bound + 1
     rows.append(info[start:])
-    rows = [r for r in rows if r]
-    print(f"[{dev_id}] rows ({len(rows)}): {[len(r) for r in rows]}")
+    rows = [row for row in rows if row]
+    print(f"[{dev_id}] rows ({len(rows)}): {[len(row) for row in rows]}")
 
-    slot_of_lab = np.zeros(n + 1, dtype=np.uint8)
+    if use_g70:
+        expected_rows = [len(r) for r in GALAXY70_SLOTS]
+        actual_rows = [len(r) for r in rows]
+        if actual_rows != expected_rows:
+            print(f"[{dev_id}] ERROR: Galaxy 70 row counts {actual_rows} do not match expected {expected_rows}", file=sys.stderr)
+            sys.exit(1)
+
+    slot_of_label = np.zeros(label_count + 1, dtype=np.uint8)
     rects = {}
     seq_slot = 1
-    for r_idx, r in enumerate(rows):
-        r.sort(key=lambda d: d["cx"])
-        for k_idx, d in enumerate(r):
+    for row_index, row in enumerate(rows):
+        row.sort(key=lambda key_info: key_info["cx"])
+        for key_index, key_info in enumerate(row):
             if use_g70:
-                slot = GALAXY70_SLOTS[r_idx][k_idx]
+                slot = GALAXY70_SLOTS[row_index][key_index]
             else:
                 slot = min(seq_slot, 143)
                 seq_slot += 1
-            slot_of_lab[d["id"]] = slot
-            x0, x1, y0, y1 = d["x0"] / W, d["x1"] / W, d["y0"] / H, d["y1"] / H
+            slot_of_label[key_info["id"]] = slot
+            x0, x1, y0, y1 = (
+                key_info["x0"] / width, key_info["x1"] / width,
+                key_info["y0"] / height, key_info["y1"] / height,
+            )
             rects[slot] = [round(x0, 5), round(y0, 5), round(x1 - x0, 5), round(y1 - y0, 5)]
 
-    raw_slotmap = slot_of_lab[lab]
+    raw_slotmap = slot_of_label[label_map]
     print(f"[{dev_id}] slots assigned: {len(rects)}")
 
-    if keys is not None:
-        d_id, (iy_id, ix_id) = ndi.distance_transform_edt(raw_slotmap == 0, return_indices=True)
-        nearest_slot = raw_slotmap[iy_id, ix_id]
-        keys_arr = np.asarray(keys)
-        if keys_arr[..., 3].min() < 250:
-            keys_mask = keys_arr[..., 3] > 128
+    if keys_img is not None:
+        key_distance, (nearest_y, nearest_x) = ndi.distance_transform_edt(raw_slotmap == 0, return_indices=True)
+        nearest_slot = raw_slotmap[nearest_y, nearest_x]
+        keys_pixels = np.asarray(keys_img)
+        if keys_pixels[..., 3].min() < 250:
+            keys_mask = keys_pixels[..., 3] > 128
         else:
-            keys_mask = keys_arr[..., :3].mean(axis=-1) < 245
-        slotmap = np.where(keys_mask & (d_id < 12.0), nearest_slot, np.uint8(0))
+            keys_mask = keys_pixels[..., :3].mean(axis=-1) < 245
+        slotmap = np.where(keys_mask & (key_distance < 12.0), nearest_slot, np.uint8(0))
     else:
         print(f"[{dev_id}] keys.png omitted -> using idmap.png silhouette directly")
         slotmap = raw_slotmap
 
-    d1 = ndi.distance_transform_edt(slotmap == 0).astype(np.float32)
+    distance_to_keys = ndi.distance_transform_edt(slotmap == 0).astype(np.float32)
 
-    base_alpha = np.asarray(base)[..., 3].astype(np.float32) / 255.0
+    base_alpha = np.asarray(base_img)[..., 3].astype(np.float32) / 255.0
     if base_alpha.min() > 0.98:
-        inside_body = np.ones((H, W), dtype=bool)
+        inside_body = np.ones((height, width), dtype=bool)
     else:
         inside_body = ndi.binary_erosion(base_alpha > 0.5, iterations=8)
-    near_keys = (d1 < 24.0)
+    near_keys = (distance_to_keys < 24.0)
 
-    if glw is not None:
-        glw_arr = np.asarray(glw).astype(np.float32)
-        if glw_arr[..., 3].min() < 250.0:
-            ga = glw_arr[..., 3] / 255.0
+    if glow_img is not None:
+        glow_pixels = np.asarray(glow_img).astype(np.float32)
+        if glow_pixels[..., 3].min() < 250.0:
+            glow_alpha = glow_pixels[..., 3] / 255.0
         else:
             print(f"[{dev_id}] glow.png is opaque -> deriving alpha from luminance")
-            ga = glw_arr[..., :3].max(axis=-1) / 255.0
-        raw_core = np.clip(ga * near_keys, 0.0, 1.0)
+            glow_alpha = glow_pixels[..., :3].max(axis=-1) / 255.0
+        raw_core = np.clip(glow_alpha * near_keys, 0.0, 1.0)
     else:
         print(f"[{dev_id}] glow.png omitted -> synthesizing under-keycap glow ({led_orientation}-facing)")
         raw_core = synthesize_glow_core(slotmap, inside_body, led_orientation)
 
-    if msk is not None:
-        gap_from_mask = (1.0 - np.asarray(msk).astype(np.float32) / 255.0)
+    if mask_img is not None:
+        gap_from_mask = (1.0 - np.asarray(mask_img).astype(np.float32) / 255.0)
         gap_from_mask = np.clip((gap_from_mask - 0.15) / 0.70, 0.0, 1.0) * inside_body * near_keys
         raw_core = np.clip(np.maximum(raw_core, gap_from_mask * 0.90), 0.0, 1.0)
 
-    gap_core = np.clip(ndi.gaussian_filter(raw_core, sigma=2.0) * (1.15 if glw is not None else 0.85), 0.0, 1.0)
+    gap_core = np.clip(ndi.gaussian_filter(raw_core, sigma=2.0) * (1.15 if glow_img is not None else 0.85), 0.0, 1.0)
     dist_in = ndi.distance_transform_edt(slotmap > 0).astype(np.float32)
     cap_rim_atten = np.where(slotmap > 0, np.exp(-dist_in / 4.5), 1.0)
     gap_core = np.clip(gap_core * cap_rim_atten, 0.0, 1.0)
 
     bloom_tight = ndi.gaussian_filter(gap_core, sigma=4.5)
     bloom_wide = ndi.gaussian_filter(gap_core, sigma=10.5)
-    if glw is not None:
+    if glow_img is not None:
         bloom = np.clip((bloom_tight * 1.25 + bloom_wide * 0.72) * (base_alpha > 0.1), 0.0, 1.0)
     else:
         bloom = np.clip((bloom_tight * 0.80 + bloom_wide * 0.42) * (base_alpha > 0.1), 0.0, 1.0)
@@ -263,28 +292,28 @@ def main():
     edge_wrap = np.where(slotmap > 0, edge_ramp * np.exp(-dist_in / 11.0), 0.0)
     edge_wrap = np.clip(edge_wrap, 0.0, 1.0)
 
-    glow_out = np.zeros((H, W, 3), dtype=np.uint8)
+    glow_out = np.zeros((height, width, 3), dtype=np.uint8)
     glow_out[..., 0] = (gap_core * 255.0).astype(np.uint8)
     glow_out[..., 1] = (bloom * 255.0).astype(np.uint8)
     glow_out[..., 2] = (edge_wrap * 255.0).astype(np.uint8)
 
-    if nrm is None:
+    if normal_img is None:
         print(f"[{dev_id}] normal.png omitted -> synthesizing keycap bevel normal map")
-        nrm = synthesize_normal_map(slotmap)
+        normal_img = synthesize_normal_map(slotmap)
 
-    base.save(os.path.join(preset_dir, "art_base.png"))
-    slot_out = np.zeros((H, W, 3), dtype=np.uint8)
+    base_img.save(os.path.join(preset_dir, "art_base.png"))
+    slot_out = np.zeros((height, width, 3), dtype=np.uint8)
     slot_out[..., 0] = slotmap
     Image.fromarray(slot_out, "RGB").save(os.path.join(preset_dir, "art_slot.png"))
     Image.fromarray(glow_out, "RGB").save(os.path.join(preset_dir, "art_glow.png"))
-    nrm.save(os.path.join(preset_dir, "art_normal.png"))
+    normal_img.save(os.path.join(preset_dir, "art_normal.png"))
 
     with open(os.path.join(preset_dir, "keyrects.json"), "w") as f:
         json.dump({str(k): rects[k] for k in sorted(rects)}, f)
 
     if manifest:
-        manifest["width"] = W
-        manifest["height"] = H
+        manifest["width"] = width
+        manifest["height"] = height
         manifest["keys"] = len(rects)
         save_manifest(preset_dir, manifest)
 

@@ -25,6 +25,7 @@ body:
         - via
         - bytetech_he
         - galaxy70
+        - logitech_hidpp
         - Other / Unknown
     validations:
       required: true

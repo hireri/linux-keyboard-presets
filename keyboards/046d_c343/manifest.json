@@ -1,0 +1,32 @@
+{
+  "id": "046d_c343",
+  "name": "Logitech G915 TKL",
+  "vendorId": "0x046d",
+  "productId": "0xc343",
+  "backend": "logitech_hidpp",
+  "keys": 87,
+  "hid": {
+    "usagePage": "0xff00",
+    "usage": "0x0002",
+    "reportId": 17,
+    "reportLength": 20
+  },
+  "capabilities": {
+    "perKeyRgb": true,
+    "effects": true,
+    "keymap": false,
+    "readBack": false,
+    "battery": true,
+    "pollingRate": true,
+    "profiles": 3,
+    "pollingRates": [125, 250, 500, 1000]
+  },
+  "specs": {
+    "layout": "TKL (87 keys)",
+    "connectivity": "LIGHTSPEED 2.4 GHz / Bluetooth / USB Wired",
+    "switches": "Logitech GL Low-Profile Mechanical",
+    "lighting": "LIGHTSYNC Per-Key RGB (HID++ 2.0)",
+    "pollingRate": "Up to 1000 Hz",
+    "onboardProfiles": "3 profiles"
+  }
+}

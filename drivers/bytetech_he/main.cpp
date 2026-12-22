@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <memory>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -21,6 +22,22 @@ namespace {
 
 constexpr int kReportLen = 64;
 constexpr int kMaxDataLen = 56;
+// Report layout: [0]=report id, [1]=command, [2]=zone, [3]=reserved,
+// [4]=packet count, [5]=sequence, [6]=data length, [7..62]=payload, [63]=checksum.
+constexpr size_t kReportDataOffset = 7;
+constexpr size_t kChecksumOffset = kReportLen - 1;
+constexpr int kShortReportLen = kReportLen - 1;  // hidraw strips the report ID on reads
+constexpr uint8_t kSinglePacketCount = 1;
+constexpr uint8_t kFirstSequence = 0;
+constexpr uint8_t kDefaultReportId = 0x09;
+constexpr uint16_t kDefaultUsagePage = 0xFF60;
+constexpr uint16_t kDefaultUsage = 0x0061;
+constexpr int kDefaultTimeoutMs = 400;
+constexpr int kReadAttempts = 6;
+constexpr uint8_t kSubPollingRate = 0x17;
+constexpr uint8_t kSubWinLock = 0x15;
+constexpr uint8_t kSubMacMode = 0x11;
+constexpr double kDefaultDistanceUnitMm = 0.01;
 constexpr std::array<int, 7> kPollingRates = {125, 250, 500, 1000, 2000, 4000, 8000};
 
 inline void pushU16Be(std::vector<uint8_t> &out, uint16_t v) {
@@ -34,7 +51,7 @@ inline uint16_t readU16Be(const std::vector<uint8_t> &d, size_t off) {
 
 uint8_t computeChecksum(const uint8_t *report64) {
     uint32_t sum = 0;
-    for (int i = 0; i < 63; ++i) sum += report64[i];
+    for (size_t i = 0; i < kChecksumOffset; ++i) sum += report64[i];
     return uint8_t((0xFFu - (sum & 0xFFu)) & 0xFFu);
 }
 
@@ -68,37 +85,17 @@ public:
     }
 
     void loadPresetsFromRoots(const Json &params) {
-        std::vector<std::filesystem::path> roots;
         const std::string single = params.get("presetDir").asString();
         if (!single.empty()) {
             lk_rpc::BoardPreset p;
             if (lk_rpc::loadPresetDir(single, p) && p.backend == "bytetech_he") {
-                bool replaced = false;
-                for (auto &cur : presets_) {
-                    if (cur.id == p.id) { cur = p; replaced = true; break; }
-                }
-                if (!replaced) presets_.push_back(std::move(p));
+                upsertPreset(std::move(p));
             }
         }
         const Json &rootsArr = params.get("presetsRoots");
         if (rootsArr.isArray()) {
-            std::set<std::string> seen;
-            std::vector<lk_rpc::BoardPreset> fresh;
-            for (const Json &r : rootsArr.arr) {
-                const std::filesystem::path rootPath = r.asString();
-                std::error_code ec;
-                if (!std::filesystem::is_directory(rootPath, ec)) continue;
-                for (const auto &entry : std::filesystem::directory_iterator(rootPath, ec)) {
-                    if (!entry.is_directory(ec)) continue;
-                    lk_rpc::BoardPreset p;
-                    if (!lk_rpc::loadPresetDir(entry.path(), p)) continue;
-                    if (p.backend != "bytetech_he") continue;
-                    if (seen.count(p.id)) continue;
-                    seen.insert(p.id);
-                    fresh.push_back(std::move(p));
-                }
-            }
-            if (!fresh.empty()) presets_ = std::move(fresh);
+            std::vector<lk_rpc::BoardPreset> discovered = collectPresetsFromRoots(rootsArr);
+            if (!discovered.empty()) presets_ = std::move(discovered);
         }
     }
 
@@ -126,9 +123,9 @@ public:
         if (caps.get("pollingRates").isArray()) {
             normCaps["pollingRates"] = caps.get("pollingRates");
         } else {
-            Json pr = Json::array();
-            for (int hz : kPollingRates) pr.push(hz);
-            normCaps["pollingRates"] = std::move(pr);
+            Json rates = Json::array();
+            for (int hz : kPollingRates) rates.push(hz);
+            normCaps["pollingRates"] = std::move(rates);
         }
 
         Json info = Json::object();
@@ -148,23 +145,23 @@ public:
         if (presets_.empty()) {
             connected_ = false;
             path_.clear();
-            Json res = Json::object();
-            res["connected"] = false;
-            res["info"] = buildInfo();
-            return res;
+            Json result = Json::object();
+            result["connected"] = false;
+            result["info"] = buildInfo();
+            return result;
         }
 
         hid_device_info *head = hid_enumerate(0, 0);
         std::string foundPath;
         const lk_rpc::BoardPreset *matched = nullptr;
-        for (hid_device_info *p = head; p && !matched; p = p->next) {
-            if (!p->path) continue;
+        for (hid_device_info *device = head; device && !matched; device = device->next) {
+            if (!device->path) continue;
             for (const auto &preset : presets_) {
-                if (p->vendor_id != preset.vid || p->product_id != preset.pid) continue;
-                const uint16_t wantPage = preset.usagePage ? preset.usagePage : 0xFF60;
-                const uint16_t wantUsage = preset.usage ? preset.usage : 0x0061;
-                if (p->usage_page == wantPage && p->usage == wantUsage) {
-                    foundPath = p->path;
+                if (device->vendor_id != preset.vid || device->product_id != preset.pid) continue;
+                const uint16_t wantPage = preset.usagePage ? preset.usagePage : kDefaultUsagePage;
+                const uint16_t wantUsage = preset.usage ? preset.usage : kDefaultUsage;
+                if (device->usage_page == wantPage && device->usage == wantUsage) {
+                    foundPath = device->path;
                     matched = &preset;
                     break;
                 }
@@ -184,10 +181,10 @@ public:
             if (newlyConnected) probePrecision();
         }
 
-        Json res = Json::object();
-        res["connected"] = connected_;
-        res["info"] = buildInfo();
-        return res;
+        Json result = Json::object();
+        result["connected"] = connected_;
+        result["info"] = buildInfo();
+        return result;
     }
 
     Json effects() const {
@@ -234,165 +231,123 @@ public:
         const uint8_t mix = params.get("colorful").asBool(false) ? 7 : 0;
         const uint8_t bri = uint8_t(std::clamp(params.get("brightness").asInt(5), 0, 5) * 4);
         const uint8_t spd = uint8_t(std::clamp(params.get("speed").asInt(3) - 1, 0, 4));
-        uint8_t r = 255, g = 255, b = 255;
-        const Json &col = params.get("color");
-        if (col.isArray() && col.arr.size() >= 3) {
-            r = uint8_t(col.arr[0].asInt());
-            g = uint8_t(col.arr[1].asInt());
-            b = uint8_t(col.arr[2].asInt());
+        uint8_t red = 255, green = 255, blue = 255;
+        const Json &color = params.get("color");
+        if (color.isArray() && color.arr.size() >= 3) {
+            red = uint8_t(color.arr[0].asInt());
+            green = uint8_t(color.arr[1].asInt());
+            blue = uint8_t(color.arr[2].asInt());
         }
-        sendAndReceive(buildReport(0x04, 1, 0, {mode, mix, r, g, b, bri, spd}), 0x04);
-        Json res = Json::object();
-        res["ok"] = true;
-        return res;
+        sendAndReceive(buildReport(0x04, 1, 0, {mode, mix, red, green, blue, bri, spd}), 0x04);
+        return lk_rpc::okResult();
     }
 
     Json readActuation() {
-        const auto &L = activePreset_.layout;
+        const auto &layout = activePreset_.layout;
         struct Act {
             double ap = 1.6; bool rt = false; double rtp = 0.2, rtr = 0.2, dzt = 0.1, dzb = 0.1; bool dze = false;
         };
-        std::vector<Act> out(L.size());
-        if (!L.empty()) {
-            for (size_t off = 0; off < L.size(); off += 11) {
-                std::vector<uint8_t> req;
-                for (size_t i = off; i < std::min(L.size(), off + 11); ++i) pushU16Be(req, uint16_t(L[i].hwPos));
-                const auto rep = sendAndReceive(buildReport(0x93, 0, 0, req), 0x93);
-                for (size_t pos = 0; pos + 5 <= rep.data.size(); pos += 5) {
-                    const int idx = indexOfHwPos(readU16Be(rep.data, pos));
-                    if (idx >= 0) out[size_t(idx)].ap = unitsToMm(readU16Be(rep.data, pos + 2));
-                }
-            }
-            for (size_t off = 0; off < L.size(); off += 6) {
-                std::vector<uint8_t> req;
-                for (size_t i = off; i < std::min(L.size(), off + 6); ++i) pushU16Be(req, uint16_t(L[i].hwPos));
-                const auto rep = sendAndReceive(buildReport(0x99, 0, 0, req), 0x99);
-                for (size_t pos = 0; pos + 8 <= rep.data.size(); pos += 8) {
-                    const int idx = indexOfHwPos(readU16Be(rep.data, pos));
-                    if (idx >= 0) {
-                        out[size_t(idx)].rt = (rep.data[pos + 2] != 0);
-                        out[size_t(idx)].rtr = unitsToMm(readU16Be(rep.data, pos + 3));
-                        out[size_t(idx)].rtp = unitsToMm(readU16Be(rep.data, pos + 5));
-                    }
-                }
-            }
-            for (size_t off = 0; off < L.size(); off += 6) {
-                std::vector<uint8_t> req;
-                for (size_t i = off; i < std::min(L.size(), off + 6); ++i) pushU16Be(req, uint16_t(L[i].hwPos));
-                const auto rep = sendAndReceive(buildReport(0x96, 0, 0, req), 0x96);
-                for (size_t pos = 0; pos + 8 <= rep.data.size(); pos += 8) {
-                    const int idx = indexOfHwPos(readU16Be(rep.data, pos));
-                    if (idx >= 0) {
-                        out[size_t(idx)].dzt = unitsToMm(readU16Be(rep.data, pos + 2));
-                        out[size_t(idx)].dzb = unitsToMm(readU16Be(rep.data, pos + 4));
-                        out[size_t(idx)].dze = (rep.data[pos + 7] != 0);
-                    }
-                }
-            }
+        std::vector<Act> out(layout.size());
+        if (!layout.empty()) {
+            queryLayoutBatches(0x93, 0, 11, kDefaultTimeoutMs, [&](const std::vector<uint8_t> &data) {
+                forEachKeyRecord(data, 5, [&](int idx, size_t pos) {
+                    out[size_t(idx)].ap = unitsToMm(readU16Be(data, pos + 2));
+                });
+            });
+            queryLayoutBatches(0x99, 0, 6, kDefaultTimeoutMs, [&](const std::vector<uint8_t> &data) {
+                forEachKeyRecord(data, 8, [&](int idx, size_t pos) {
+                    out[size_t(idx)].rt = (data[pos + 2] != 0);
+                    out[size_t(idx)].rtr = unitsToMm(readU16Be(data, pos + 3));
+                    out[size_t(idx)].rtp = unitsToMm(readU16Be(data, pos + 5));
+                });
+            });
+            queryLayoutBatches(0x96, 0, 6, kDefaultTimeoutMs, [&](const std::vector<uint8_t> &data) {
+                forEachKeyRecord(data, 8, [&](int idx, size_t pos) {
+                    out[size_t(idx)].dzt = unitsToMm(readU16Be(data, pos + 2));
+                    out[size_t(idx)].dzb = unitsToMm(readU16Be(data, pos + 4));
+                    out[size_t(idx)].dze = (data[pos + 7] != 0);
+                });
+            });
         }
         Json keys = Json::array();
-        for (const auto &a : out) {
-            Json o = Json::object();
-            o["actuationMm"] = a.ap;
-            o["rapidTrigger"] = a.rt;
-            o["rtPressMm"] = a.rtp;
-            o["rtReleaseMm"] = a.rtr;
-            o["deadzoneTopMm"] = a.dzt;
-            o["deadzoneBottomMm"] = a.dzb;
-            o["deadzoneEnabled"] = a.dze;
-            keys.push(std::move(o));
+        for (const auto &key : out) {
+            Json entry = Json::object();
+            entry["actuationMm"] = key.ap;
+            entry["rapidTrigger"] = key.rt;
+            entry["rtPressMm"] = key.rtp;
+            entry["rtReleaseMm"] = key.rtr;
+            entry["deadzoneTopMm"] = key.dzt;
+            entry["deadzoneBottomMm"] = key.dzb;
+            entry["deadzoneEnabled"] = key.dze;
+            keys.push(std::move(entry));
         }
-        Json res = Json::object();
-        res["keys"] = std::move(keys);
-        return res;
+        Json result = Json::object();
+        result["keys"] = std::move(keys);
+        return result;
     }
 
     Json applyActuation(const Json &params) {
-        const auto &L = activePreset_.layout;
+        const auto &layout = activePreset_.layout;
         std::vector<int> targets;
         const Json &idxArr = params.get("keyIndices");
         if (idxArr.isArray()) {
             for (const Json &v : idxArr.arr) targets.push_back(v.asInt(-1));
         }
         if (targets.empty()) {
-            for (size_t i = 0; i < L.size(); ++i) targets.push_back(int(i));
+            for (size_t i = 0; i < layout.size(); ++i) targets.push_back(int(i));
         }
-        const bool isGlobal = (targets.size() == L.size());
+        const bool isGlobal = (targets.size() == layout.size());
         const Json &cfg = params.get("cfg");
         const double minMm = activePreset_.capsObj.get("minTravelMm").asDouble(0.1);
         const double maxMm = activePreset_.capsObj.get("maxTravelMm").asDouble(3.4);
         const uint16_t apUnits = mmToUnits(std::clamp(cfg.get("actuationMm").asDouble(1.6), minMm, maxMm));
-        for (size_t off = 0; off < targets.size(); off += 11) {
-            std::vector<uint8_t> data;
-            for (size_t i = off; i < std::min(targets.size(), off + 11); ++i) {
-                const int idx = targets[i];
-                if (idx < 0 || size_t(idx) >= L.size()) continue;
-                pushU16Be(data, uint16_t(L[size_t(idx)].hwPos));
-                pushU16Be(data, apUnits);
-                data.push_back(uint8_t(isGlobal ? 1 : 0));
-            }
-            if (!data.empty()) sendAndReceive(buildReport(0x13, 0, 0, data), 0x13);
-        }
+        sendTargetBatches(targets, 11, 0x13, [&](std::vector<uint8_t> &data, uint16_t hwPos) {
+            pushU16Be(data, hwPos);
+            pushU16Be(data, apUnits);
+            data.push_back(uint8_t(isGlobal ? 1 : 0));
+        });
         const uint16_t relUnits = mmToUnits(std::max(0.01, cfg.get("rtReleaseMm").asDouble(0.2)));
         const uint16_t prsUnits = mmToUnits(std::max(0.01, cfg.get("rtPressMm").asDouble(0.2)));
         const bool rt = cfg.get("rapidTrigger").asBool(false);
-        for (size_t off = 0; off < targets.size(); off += 6) {
-            std::vector<uint8_t> data;
-            for (size_t i = off; i < std::min(targets.size(), off + 6); ++i) {
-                const int idx = targets[i];
-                if (idx < 0 || size_t(idx) >= L.size()) continue;
-                pushU16Be(data, uint16_t(L[size_t(idx)].hwPos));
-                data.push_back(uint8_t(rt ? 1 : 0));
-                pushU16Be(data, relUnits);
-                pushU16Be(data, prsUnits);
-                data.push_back(uint8_t(isGlobal ? 1 : 0));
-            }
-            if (!data.empty()) sendAndReceive(buildReport(0x19, 0, 0, data), 0x19);
-        }
+        sendTargetBatches(targets, 6, 0x19, [&](std::vector<uint8_t> &data, uint16_t hwPos) {
+            pushU16Be(data, hwPos);
+            data.push_back(uint8_t(rt ? 1 : 0));
+            pushU16Be(data, relUnits);
+            pushU16Be(data, prsUnits);
+            data.push_back(uint8_t(isGlobal ? 1 : 0));
+        });
         const uint16_t topUnits = mmToUnits(std::max(0.0, cfg.get("deadzoneTopMm").asDouble(0.1)));
         const uint16_t botUnits = mmToUnits(std::max(0.0, cfg.get("deadzoneBottomMm").asDouble(0.1)));
         const bool dze = cfg.get("deadzoneEnabled").asBool(false);
-        for (size_t off = 0; off < targets.size(); off += 6) {
-            std::vector<uint8_t> data;
-            for (size_t i = off; i < std::min(targets.size(), off + 6); ++i) {
-                const int idx = targets[i];
-                if (idx < 0 || size_t(idx) >= L.size()) continue;
-                pushU16Be(data, uint16_t(L[size_t(idx)].hwPos));
-                pushU16Be(data, topUnits);
-                pushU16Be(data, botUnits);
-                data.push_back(uint8_t(isGlobal ? 1 : 0));
-                data.push_back(uint8_t(dze ? 1 : 0));
-            }
-            if (!data.empty()) sendAndReceive(buildReport(0x16, 0, 0, data), 0x16);
-        }
-        Json res = Json::object();
-        res["ok"] = true;
-        return res;
+        sendTargetBatches(targets, 6, 0x16, [&](std::vector<uint8_t> &data, uint16_t hwPos) {
+            pushU16Be(data, hwPos);
+            pushU16Be(data, topUnits);
+            pushU16Be(data, botUnits);
+            data.push_back(uint8_t(isGlobal ? 1 : 0));
+            data.push_back(uint8_t(dze ? 1 : 0));
+        });
+        return lk_rpc::okResult();
     }
 
     Json pollLiveTravel() {
-        const auto &L = activePreset_.layout;
-        std::vector<double> depths(L.size(), 0.0);
-        if (!L.empty()) {
+        const auto &layout = activePreset_.layout;
+        std::vector<double> depths(layout.size(), 0.0);
+        if (!layout.empty()) {
             if (!liveTravelActive_) {
                 sendAndReceive(buildReport(0x98, 0, 0, {}), 0x98, 250);
                 liveTravelActive_ = true;
             }
-            for (size_t off = 0; off < L.size(); off += 9) {
-                std::vector<uint8_t> req;
-                for (size_t i = off; i < std::min(L.size(), off + 9); ++i) pushU16Be(req, uint16_t(L[i].hwPos));
-                const auto rep = sendAndReceive(buildReport(0x98, 1, 0, req), 0x98, 150);
-                for (size_t pos = 0; pos + 6 <= rep.data.size(); pos += 6) {
-                    const int idx = indexOfHwPos(readU16Be(rep.data, pos));
-                    if (idx >= 0) depths[size_t(idx)] = unitsToMm(readU16Be(rep.data, pos + 2));
-                }
-            }
+            queryLayoutBatches(0x98, 1, 9, 150, [&](const std::vector<uint8_t> &data) {
+                forEachKeyRecord(data, 6, [&](int idx, size_t pos) {
+                    depths[size_t(idx)] = unitsToMm(readU16Be(data, pos + 2));
+                });
+            });
         }
         Json arr = Json::array();
-        for (double d : depths) arr.push(d);
-        Json res = Json::object();
-        res["travel"] = std::move(arr);
-        return res;
+        for (double depth : depths) arr.push(depth);
+        Json result = Json::object();
+        result["travel"] = std::move(arr);
+        return result;
     }
 
     Json stopLiveTravel() {
@@ -400,213 +355,275 @@ public:
             liveTravelActive_ = false;
             try { sendAndReceive(buildReport(0x98, 2, 0, {}), 0x98, 200); } catch (...) {}
         }
-        Json res = Json::object();
-        res["ok"] = true;
-        return res;
+        return lk_rpc::okResult();
     }
 
     Json readSocd() {
         Json pairs = Json::array();
-        const auto listRep = sendAndReceive(buildReport(0x92, 0, 0, {}), 0x92);
+        const auto listReport = sendAndReceive(buildReport(0x92, 0, 0, {}), 0x92);
         std::set<std::pair<int, int>> seen;
-        for (size_t off = 0; off + 2 <= listRep.data.size(); off += 2) {
-            const uint16_t pos = readU16Be(listRep.data, off);
-            if (pos == 0) continue;
-            std::vector<uint8_t> req;
-            pushU16Be(req, pos);
-            const auto rep = sendAndReceive(buildReport(0x92, 0, 0, req), 0x92);
-            if (rep.reserved == 4 && rep.data.size() >= 6 && rep.data[0] == 2) {
-                const int idxA = indexOfHwPos(readU16Be(rep.data, 1));
-                const int idxB = indexOfHwPos(readU16Be(rep.data, 3));
-                const int mode = int(rep.data[5]);
+        for (size_t offset = 0; offset + 2 <= listReport.data.size(); offset += 2) {
+            const uint16_t hwPos = readU16Be(listReport.data, offset);
+            if (hwPos == 0) continue;
+            std::vector<uint8_t> request;
+            pushU16Be(request, hwPos);
+            const auto pairReport = sendAndReceive(buildReport(0x92, 0, 0, request), 0x92);
+            if (pairReport.reserved == 4 && pairReport.data.size() >= 6 && pairReport.data[0] == 2) {
+                const int idxA = indexOfHwPos(readU16Be(pairReport.data, 1));
+                const int idxB = indexOfHwPos(readU16Be(pairReport.data, 3));
+                const int mode = int(pairReport.data[5]);
                 if (idxA >= 0 && idxB >= 0) {
-                    const auto canon = std::make_pair(std::min(idxA, idxB), std::max(idxA, idxB));
-                    if (!seen.count(canon)) {
-                        seen.insert(canon);
-                        Json p = Json::object();
-                        p["keyA"] = idxA;
-                        p["keyB"] = idxB;
-                        p["mode"] = mode;
-                        pairs.push(std::move(p));
+                    const auto canonical = std::make_pair(std::min(idxA, idxB), std::max(idxA, idxB));
+                    if (seen.insert(canonical).second) {
+                        Json pair = Json::object();
+                        pair["keyA"] = idxA;
+                        pair["keyB"] = idxB;
+                        pair["mode"] = mode;
+                        pairs.push(std::move(pair));
                     }
                 }
             }
         }
-        Json res = Json::object();
-        res["pairs"] = std::move(pairs);
-        return res;
+        Json result = Json::object();
+        result["pairs"] = std::move(pairs);
+        return result;
     }
 
     Json setSocd(const Json &params) {
-        const auto &L = activePreset_.layout;
+        const auto &layout = activePreset_.layout;
         const int keyA = params.get("keyA").asInt(-1);
         const int keyB = params.get("keyB").asInt(-1);
         const int mode = params.get("mode").asInt(1);
-        if (keyA < 0 || size_t(keyA) >= L.size() || keyB < 0 || size_t(keyB) >= L.size() || keyA == keyB) {
+        if (keyA < 0 || size_t(keyA) >= layout.size() || keyB < 0 || size_t(keyB) >= layout.size() || keyA == keyB) {
             throw std::runtime_error("Invalid SOCD key pair");
         }
         std::vector<uint8_t> data;
         data.push_back(2);
-        pushU16Be(data, uint16_t(L[size_t(keyA)].hwPos));
-        pushU16Be(data, uint16_t(L[size_t(keyB)].hwPos));
+        pushU16Be(data, uint16_t(layout[size_t(keyA)].hwPos));
+        pushU16Be(data, uint16_t(layout[size_t(keyB)].hwPos));
         data.push_back(uint8_t(std::clamp(mode, 0, 3)));
         sendAndReceive(buildReport(0x12, 0, 4, data), 0x12);
-        Json res = Json::object();
-        res["ok"] = true;
-        return res;
+        return lk_rpc::okResult();
     }
 
     Json removeSocd(const Json &params) {
-        const auto &L = activePreset_.layout;
+        const auto &layout = activePreset_.layout;
         const int keyIndex = params.get("keyIndex").asInt(-1);
-        if (keyIndex >= 0 && size_t(keyIndex) < L.size()) {
+        if (keyIndex >= 0 && size_t(keyIndex) < layout.size()) {
             std::vector<uint8_t> data;
-            pushU16Be(data, uint16_t(L[size_t(keyIndex)].hwPos));
+            pushU16Be(data, uint16_t(layout[size_t(keyIndex)].hwPos));
             data.push_back(0);
             sendAndReceive(buildReport(0x12, 0, 0, data), 0x12);
         }
-        Json res = Json::object();
-        res["ok"] = true;
-        return res;
+        return lk_rpc::okResult();
     }
 
     Json readDeviceSettings() {
         int pollingRate = 1000, profile = 0;
         bool winLock = false, macMode = false;
         try {
-            const auto rep = sendAndReceive(buildReport(0x84, 0x17, 0, {0}), 0x84);
-            if (!rep.data.empty() && rep.data[0] < kPollingRates.size()) pollingRate = kPollingRates[rep.data[0]];
+            const auto reply = sendAndReceive(buildReport(0x84, kSubPollingRate, 0, {0}), 0x84);
+            if (!reply.data.empty() && reply.data[0] < kPollingRates.size()) {
+                pollingRate = kPollingRates[reply.data[0]];
+            }
         } catch (...) {}
         try {
-            const auto rep = sendAndReceive(buildReport(0x90, 0, 0, {0}), 0x90);
-            if (!rep.data.empty()) profile = int(rep.data[0]);
+            const auto reply = sendAndReceive(buildReport(0x90, 0, 0, {0}), 0x90);
+            if (!reply.data.empty()) profile = int(reply.data[0]);
         } catch (...) {}
         try {
-            const auto rep = sendAndReceive(buildReport(0x84, 21, 0, {}), 0x84);
-            winLock = !rep.data.empty() && rep.data[0] != 0;
+            const auto reply = sendAndReceive(buildReport(0x84, kSubWinLock, 0, {}), 0x84);
+            winLock = !reply.data.empty() && reply.data[0] != 0;
         } catch (...) {}
         try {
-            const auto rep = sendAndReceive(buildReport(0x84, 17, 0, {}), 0x84);
-            macMode = !rep.data.empty() && rep.data[0] != 0;
+            const auto reply = sendAndReceive(buildReport(0x84, kSubMacMode, 0, {}), 0x84);
+            macMode = !reply.data.empty() && reply.data[0] != 0;
         } catch (...) {}
-        Json res = Json::object();
-        res["pollingRate"] = pollingRate;
-        res["activeProfile"] = profile;
-        res["winLock"] = winLock;
-        res["macMode"] = macMode;
-        return res;
+        Json result = Json::object();
+        result["pollingRate"] = pollingRate;
+        result["activeProfile"] = profile;
+        result["winLock"] = winLock;
+        result["macMode"] = macMode;
+        return result;
     }
 
     Json setPollingRate(const Json &params) {
         const int hz = params.get("hz").asInt(1000);
-        int level = -1;
-        for (size_t i = 0; i < kPollingRates.size(); ++i) {
-            if (kPollingRates[i] == hz) { level = int(i); break; }
-        }
-        if (level < 0) throw std::runtime_error("Unsupported polling rate");
-        sendAndReceive(buildReport(0x04, 0x17, 0, {uint8_t(level)}), 0x04);
-        Json res = Json::object();
-        res["ok"] = true;
-        return res;
+        const auto it = std::find(kPollingRates.begin(), kPollingRates.end(), hz);
+        if (it == kPollingRates.end()) throw std::runtime_error("Unsupported polling rate");
+        const uint8_t level = uint8_t(it - kPollingRates.begin());
+        sendAndReceive(buildReport(0x04, kSubPollingRate, 0, {level}), 0x04);
+        return lk_rpc::okResult();
     }
 
     Json setActiveProfile(const Json &params) {
-        const uint8_t s = uint8_t(std::clamp(params.get("slot").asInt(0), 0, 3));
-        sendAndReceive(buildReport(0x10, 0, 0, {s}), 0x10);
-        Json res = Json::object();
-        res["ok"] = true;
-        return res;
+        const uint8_t slot = uint8_t(std::clamp(params.get("slot").asInt(0), 0, 3));
+        sendAndReceive(buildReport(0x10, 0, 0, {slot}), 0x10);
+        return lk_rpc::okResult();
     }
 
     Json setWinLock(const Json &params) {
-        sendAndReceive(buildReport(0x04, 21, 0, {uint8_t(params.get("locked").asBool(false) ? 1 : 0)}), 0x04);
-        Json res = Json::object();
-        res["ok"] = true;
-        return res;
+        sendAndReceive(buildReport(0x04, kSubWinLock, 0, {uint8_t(params.get("locked").asBool(false) ? 1 : 0)}), 0x04);
+        return lk_rpc::okResult();
     }
 
     Json setMacMode(const Json &params) {
-        sendAndReceive(buildReport(0x04, 17, 0, {uint8_t(params.get("isMac").asBool(false) ? 1 : 0)}), 0x04);
-        Json res = Json::object();
-        res["ok"] = true;
-        return res;
+        sendAndReceive(buildReport(0x04, kSubMacMode, 0, {uint8_t(params.get("isMac").asBool(false) ? 1 : 0)}), 0x04);
+        return lk_rpc::okResult();
     }
 
     const std::vector<lk_rpc::KeySpec> &layout() const { return activePreset_.layout; }
 
 private:
+    void upsertPreset(lk_rpc::BoardPreset p) {
+        for (auto &cur : presets_) {
+            if (cur.id == p.id) {
+                cur = std::move(p);
+                return;
+            }
+        }
+        presets_.push_back(std::move(p));
+    }
+
+    static std::vector<lk_rpc::BoardPreset> collectPresetsFromRoots(const Json &rootsArr) {
+        std::set<std::string> seen;
+        std::vector<lk_rpc::BoardPreset> presets;
+        for (const Json &rootJson : rootsArr.arr) {
+            const std::filesystem::path rootPath = rootJson.asString();
+            std::error_code ec;
+            if (!std::filesystem::is_directory(rootPath, ec)) continue;
+            for (const auto &entry : std::filesystem::directory_iterator(rootPath, ec)) {
+                if (!entry.is_directory(ec)) continue;
+                lk_rpc::BoardPreset preset;
+                if (!lk_rpc::loadPresetDir(entry.path(), preset)) continue;
+                if (preset.backend != "bytetech_he") continue;
+                if (!seen.insert(preset.id).second) continue;
+                presets.push_back(std::move(preset));
+            }
+        }
+        return presets;
+    }
+
+    uint8_t activeReportId() const {
+        return activePreset_.reportId ? activePreset_.reportId : kDefaultReportId;
+    }
+
+    template <typename ParseFn>
+    void queryLayoutBatches(uint8_t command, uint8_t zone, size_t batchSize,
+                            int timeoutMs, ParseFn parse) {
+        const auto &layout = activePreset_.layout;
+        for (size_t off = 0; off < layout.size(); off += batchSize) {
+            std::vector<uint8_t> req;
+            for (size_t i = off; i < std::min(layout.size(), off + batchSize); ++i) {
+                pushU16Be(req, uint16_t(layout[i].hwPos));
+            }
+            const auto rep = sendAndReceive(buildReport(command, zone, 0, req), command, timeoutMs);
+            parse(rep.data);
+        }
+    }
+
+    // Calls handle(index, offset) for each <hwPos:u16, ...> record in a reply payload.
+    template <typename HandleRecord>
+    void forEachKeyRecord(const std::vector<uint8_t> &data, size_t recordSize,
+                          HandleRecord handle) const {
+        for (size_t pos = 0; pos + recordSize <= data.size(); pos += recordSize) {
+            const int idx = indexOfHwPos(readU16Be(data, pos));
+            if (idx >= 0) handle(idx, pos);
+        }
+    }
+
+    template <typename AppendEntry>
+    void sendTargetBatches(const std::vector<int> &targets, size_t batchSize,
+                           uint8_t command, AppendEntry appendEntry) {
+        const auto &layout = activePreset_.layout;
+        for (size_t off = 0; off < targets.size(); off += batchSize) {
+            std::vector<uint8_t> data;
+            for (size_t i = off; i < std::min(targets.size(), off + batchSize); ++i) {
+                const int idx = targets[i];
+                if (idx < 0 || size_t(idx) >= layout.size()) continue;
+                appendEntry(data, uint16_t(layout[size_t(idx)].hwPos));
+            }
+            if (!data.empty()) sendAndReceive(buildReport(command, 0, 0, data), command);
+        }
+    }
+
     std::vector<uint8_t> buildReport(uint8_t command, uint8_t zone, uint8_t reserved,
                                      const std::vector<uint8_t> &data) const {
         if (data.size() > size_t(kMaxDataLen)) throw std::runtime_error("ByteTech HE report payload exceeds 56 bytes");
-        const uint8_t reportId = activePreset_.reportId ? activePreset_.reportId : 0x09;
         std::vector<uint8_t> r(kReportLen, 0);
-        r[0] = reportId;
+        r[0] = activeReportId();
         r[1] = command;
         r[2] = zone;
         r[3] = reserved;
-        r[4] = 1;
-        r[5] = 0;
+        r[4] = kSinglePacketCount;
+        r[5] = kFirstSequence;
         r[6] = uint8_t(data.size());
-        if (!data.empty()) std::memcpy(r.data() + 7, data.data(), data.size());
-        r[63] = computeChecksum(r.data());
+        if (!data.empty()) std::memcpy(r.data() + kReportDataOffset, data.data(), data.size());
+        r[kChecksumOffset] = computeChecksum(r.data());
         return r;
     }
 
-    DecodedReport sendAndReceive(const std::vector<uint8_t> &report, uint8_t expectedCmd, int timeoutMs = 400) {
+    DecodedReport sendAndReceive(const std::vector<uint8_t> &outgoing,
+                                 uint8_t expectedCmd, int timeoutMs = kDefaultTimeoutMs) {
         if (path_.empty()) throw std::runtime_error("ByteTech HE keyboard not connected");
-        hid_device *h = hid_open_path(path_.c_str());
-        if (!h) throw std::runtime_error("Cannot open ByteTech HE HID device (check udev permissions for 372e)");
-        if (hid_write(h, report.data(), report.size()) < 0) {
-            hid_close(h);
+        hid_device *raw = hid_open_path(path_.c_str());
+        if (!raw) throw std::runtime_error("Cannot open ByteTech HE HID device (check udev permissions for 372e)");
+        std::unique_ptr<hid_device, decltype(&hid_close)> h(raw, &hid_close);
+        if (hid_write(h.get(), outgoing.data(), outgoing.size()) < 0) {
             throw std::runtime_error("ByteTech HE hid_write failed");
         }
-        const uint8_t wantReportId = activePreset_.reportId ? activePreset_.reportId : 0x09;
-        std::array<uint8_t, kReportLen> buf{};
-        for (int attempt = 0; attempt < 6; ++attempt) {
-            buf.fill(0);
-            const int rd = hid_read_timeout(h, buf.data(), buf.size(), timeoutMs);
-            if (rd <= 0) break;
-            std::array<uint8_t, kReportLen> full{};
-            if (rd == 63) { full[0] = wantReportId; std::memcpy(full.data() + 1, buf.data(), 63); }
-            else if (rd >= kReportLen) { std::memcpy(full.data(), buf.data(), kReportLen); }
-            else continue;
-            if (full[0] != wantReportId) continue;
-            if (expectedCmd != 0 && full[1] != expectedCmd) continue;
-            DecodedReport dec;
-            dec.command = full[1]; dec.zone = full[2]; dec.reserved = full[3];
-            dec.total = full[4]; dec.sequence = full[5]; dec.dataLength = full[6];
-            int effLen = dec.dataLength;
-            if (dec.command == 0x82 && effLen == 0) effLen = effective0x82Len(dec.zone);
-            effLen = std::min(effLen, kMaxDataLen);
-            dec.data.assign(full.begin() + 7, full.begin() + 7 + effLen);
-            dec.checksumValid = (full[63] == computeChecksum(full.data()));
-            hid_close(h);
-            return dec;
+        const uint8_t wantReportId = activeReportId();
+        std::array<uint8_t, kReportLen> incoming{};
+        for (int attempt = 0; attempt < kReadAttempts; ++attempt) {
+            incoming.fill(0);
+            const int bytesRead = hid_read_timeout(h.get(), incoming.data(), incoming.size(), timeoutMs);
+            if (bytesRead <= 0) break;
+            std::array<uint8_t, kReportLen> frame{};
+            if (bytesRead == kShortReportLen) {
+                frame[0] = wantReportId;
+                std::memcpy(frame.data() + 1, incoming.data(), size_t(kShortReportLen));
+            } else if (bytesRead >= kReportLen) {
+                std::memcpy(frame.data(), incoming.data(), kReportLen);
+            } else {
+                continue;
+            }
+            if (frame[0] != wantReportId) continue;
+            if (expectedCmd != 0 && frame[1] != expectedCmd) continue;
+            DecodedReport decoded;
+            decoded.command = frame[1]; decoded.zone = frame[2]; decoded.reserved = frame[3];
+            decoded.total = frame[4]; decoded.sequence = frame[5]; decoded.dataLength = frame[6];
+            int effectiveLen = decoded.dataLength;
+            if (decoded.command == 0x82 && effectiveLen == 0) effectiveLen = effective0x82Len(decoded.zone);
+            effectiveLen = std::min(effectiveLen, kMaxDataLen);
+            decoded.data.assign(frame.begin() + kReportDataOffset,
+                                frame.begin() + kReportDataOffset + effectiveLen);
+            decoded.checksumValid = (frame[kChecksumOffset] == computeChecksum(frame.data()));
+            return decoded;
         }
-        hid_close(h);
         throw std::runtime_error("ByteTech HE device did not reply");
     }
 
     void probePrecision() {
-        distanceUnitMm_ = activePreset_.capsObj.get("stepMm").asDouble(0.01);
-        if (distanceUnitMm_ <= 0.0) distanceUnitMm_ = 0.01;
+        distanceUnitMm_ = activePreset_.capsObj.get("stepMm").asDouble(kDefaultDistanceUnitMm);
+        if (distanceUnitMm_ <= 0.0) distanceUnitMm_ = kDefaultDistanceUnitMm;
         try {
             const auto rep = sendAndReceive(buildReport(0x82, 0x08, 0, {}), 0x82, 250);
             if (!rep.data.empty()) {
-                const uint8_t mult = rep.data[0];
-                if (mult == 5) distanceUnitMm_ = 0.005;
-                else if (mult == 10) distanceUnitMm_ = 0.01;
-                else if (mult == 1) distanceUnitMm_ = 0.001;
+                // 0x82 zone 0x08 reports the distance-unit multiplier in 1/1000 mm steps.
+                const uint8_t multiplier = rep.data[0];
+                if (multiplier == 5) distanceUnitMm_ = 0.005;
+                else if (multiplier == 10) distanceUnitMm_ = 0.01;
+                else if (multiplier == 1) distanceUnitMm_ = 0.001;
             }
         } catch (...) {}
     }
 
     uint16_t mmToUnits(double mm) const {
-        const double unit = distanceUnitMm_ > 0.0 ? distanceUnitMm_ : 0.01;
+        const double unit = distanceUnitMm_ > 0.0 ? distanceUnitMm_ : kDefaultDistanceUnitMm;
         return uint16_t(std::clamp<long>(std::lround((mm * 1000.0) / (unit * 1000.0)), 0, 0xFFFF));
     }
     double unitsToMm(uint16_t units) const {
-        const double unit = distanceUnitMm_ > 0.0 ? distanceUnitMm_ : 0.01;
+        const double unit = distanceUnitMm_ > 0.0 ? distanceUnitMm_ : kDefaultDistanceUnitMm;
         return double(units) * unit;
     }
     int indexOfHwPos(int hwPos) const {
@@ -621,7 +638,7 @@ private:
     std::string path_;
     bool connected_ = false;
     bool liveTravelActive_ = false;
-    double distanceUnitMm_ = 0.01;
+    double distanceUnitMm_ = kDefaultDistanceUnitMm;
 };
 
 }  // namespace

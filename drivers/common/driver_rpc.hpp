@@ -58,7 +58,6 @@ struct Json {
     double asDouble(double def = 0.0) const { return isNumber() ? num : def; }
     std::string asString(const std::string &def = {}) const { return isString() ? str : def; }
 
-    bool has(const std::string &k) const { return isObject() && obj.find(k) != obj.end(); }
     const Json &get(const std::string &k) const {
         static const Json kNull;
         if (!isObject()) return kNull;
@@ -170,6 +169,18 @@ private:
         if (c == '-' || std::isdigit(static_cast<unsigned char>(c))) return parseNumber(out);
         return false;
     }
+    static void appendUtf8(std::string &out, unsigned cp) {
+        if (cp < 0x80) {
+            out.push_back(char(cp));
+        } else if (cp < 0x800) {
+            out.push_back(char(0xC0 | (cp >> 6)));
+            out.push_back(char(0x80 | (cp & 0x3F)));
+        } else {
+            out.push_back(char(0xE0 | (cp >> 12)));
+            out.push_back(char(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back(char(0x80 | (cp & 0x3F)));
+        }
+    }
     bool parseString(std::string &out) {
         if (pos_ >= s_.size() || s_[pos_] != '"') return false;
         ++pos_;
@@ -191,17 +202,12 @@ private:
                 case 't': out.push_back('\t'); break;
                 case 'u': {
                     if (pos_ + 4 > s_.size()) return false;
+                    for (size_t i = 0; i < 4; ++i) {
+                        if (!std::isxdigit(static_cast<unsigned char>(s_[pos_ + i]))) return false;
+                    }
                     unsigned cp = std::strtoul(s_.substr(pos_, 4).c_str(), nullptr, 16);
                     pos_ += 4;
-                    if (cp < 0x80) out.push_back(char(cp));
-                    else if (cp < 0x800) {
-                        out.push_back(char(0xC0 | (cp >> 6)));
-                        out.push_back(char(0x80 | (cp & 0x3F)));
-                    } else {
-                        out.push_back(char(0xE0 | (cp >> 12)));
-                        out.push_back(char(0x80 | ((cp >> 6) & 0x3F)));
-                        out.push_back(char(0x80 | (cp & 0x3F)));
-                    }
+                    appendUtf8(out, cp);
                     break;
                 }
                 default: return false;
@@ -263,6 +269,12 @@ private:
     const std::string &s_;
     size_t pos_ = 0;
 };
+
+inline Json okResult() {
+    Json result = Json::object();
+    result["ok"] = true;
+    return result;
+}
 
 inline bool parseJson(const std::string &text, Json &out) {
     return Parser(text).parse(out);
@@ -336,26 +348,28 @@ inline bool loadLayoutJson(const std::filesystem::path &path, std::vector<KeySpe
 inline bool loadPresetDir(const std::filesystem::path &dir, BoardPreset &out) {
     Json root;
     if (!parseJsonFile(dir / "manifest.json", root) || !root.isObject()) return false;
-    BoardPreset p;
-    p.id = root.get("id").asString();
-    std::transform(p.id.begin(), p.id.end(), p.id.begin(), [](unsigned char c) { return char(std::tolower(c)); });
-    p.name = root.get("name").asString();
-    p.backend = root.get("backend").asString();
-    p.vid = parseHex16(root.get("vendorId"));
-    p.pid = parseHex16(root.get("productId"));
-    if (p.id.empty() || p.backend.empty()) return false;
+    BoardPreset preset;
+    preset.id = root.get("id").asString();
+    std::transform(preset.id.begin(), preset.id.end(), preset.id.begin(),
+                   [](unsigned char c) { return char(std::tolower(c)); });
+    preset.name = root.get("name").asString();
+    preset.backend = root.get("backend").asString();
+    preset.vid = parseHex16(root.get("vendorId"));
+    preset.pid = parseHex16(root.get("productId"));
+    if (preset.id.empty() || preset.backend.empty()) return false;
     const Json &hid = root.get("hid");
     if (hid.isObject()) {
-        p.usagePage = parseHex16(hid.get("usagePage"));
-        p.usage = parseHex16(hid.get("usage"));
-        p.reportId = uint8_t(hid.get("reportId").asInt(0));
-        p.reportLength = hid.get("reportLength").asInt(64);
+        preset.usagePage = parseHex16(hid.get("usagePage"));
+        preset.usage = parseHex16(hid.get("usage"));
+        preset.reportId = uint8_t(hid.get("reportId").asInt(0));
+        preset.reportLength = hid.get("reportLength").asInt(64);
     }
-    if (root.get("capabilities").isObject()) {
-        p.capsObj = root.get("capabilities");
+    const Json &capabilities = root.get("capabilities");
+    if (capabilities.isObject()) {
+        preset.capsObj = capabilities;
     }
-    loadLayoutJson(dir / "layout.json", p.layout);
-    out = std::move(p);
+    loadLayoutJson(dir / "layout.json", preset.layout);
+    out = std::move(preset);
     return true;
 }
 
@@ -410,9 +424,7 @@ inline int runServer(const std::string &backendName, const Handler &handler) {
                 r["backend"] = backendName;
                 resp["result"] = std::move(r);
             } else if (method == "shutdown") {
-                Json r = Json::object();
-                r["ok"] = true;
-                resp["result"] = std::move(r);
+                resp["result"] = okResult();
                 shouldExit = true;
             } else {
                 resp["result"] = handler(method, params, shouldExit);
