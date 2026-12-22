@@ -3,7 +3,7 @@
 // Speaks newline-delimited JSON-RPC v1 over stdin/stdout.
 #include "../common/driver_rpc.hpp"
 
-#include <hidapi/hidapi.h>
+#include <hidapi.h>
 
 #include <algorithm>
 #include <array>

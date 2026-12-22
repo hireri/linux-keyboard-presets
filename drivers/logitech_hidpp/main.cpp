@@ -20,7 +20,7 @@
 #include "../common/driver_rpc.hpp"
 #include "hidpp_session.h"
 
-#include <hidapi/hidapi.h>
+#include <hidapi.h>
 
 #include <algorithm>
 #include <array>

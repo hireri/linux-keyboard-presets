@@ -3,7 +3,7 @@
 
 #include "../common/driver_rpc.hpp"
 
-#include <hidapi/hidapi.h>
+#include <hidapi.h>
 
 #include <cstdint>
 #include <optional>

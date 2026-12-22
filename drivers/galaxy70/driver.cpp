@@ -4,7 +4,7 @@
 #include <chrono>
 #include <cstring>
 #include <fstream>
-#include <hidapi/hidapi.h>
+#include <hidapi.h>
 #include <thread>
 
 namespace g70 {
