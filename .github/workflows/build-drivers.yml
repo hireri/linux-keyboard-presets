@@ -1,0 +1,120 @@
+name: Build Drivers
+
+on:
+  pull_request:
+    paths:
+      - "drivers/**"
+      - ".github/workflows/build-drivers.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "drivers/**"
+      - ".github/workflows/build-drivers.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-drivers-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-linux-x86_64:
+    # Build on Ubuntu 22.04 (glibc 2.35) so binaries run across Arch, Debian 12,
+    # Ubuntu 22.04/24.04, Fedora, and SteamOS.
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository (SHA-256 safe)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git clone --depth=1 "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+          git fetch --depth=1 origin "${GITHUB_SHA}"
+          git checkout "${GITHUB_SHA}"
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config \
+            libhidapi-dev libudev-dev python3
+
+      - name: Build all drivers (x86_64)
+        run: |
+          cmake -S drivers -B drivers/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DLK_STATIC_STDLIB=ON \
+            -DLK_STATIC_HIDAPI=ON
+          cmake --build drivers/build -j"$(nproc)"
+
+      - name: Package & verify driver binaries
+        run: |
+          mkdir -p dist/drivers
+          for bin in drivers/build/*/lk-driver-*; do
+            [ -x "$bin" ] || continue
+            name="$(basename "$bin")"
+            backend="${name#lk-driver-}"
+            out="dist/drivers/${name}-linux-x86_64"
+            cp "$bin" "$out"
+            strip --strip-unneeded "$out"
+            chmod +x "$out"
+
+            # Smoke-test JSON-RPC v1 handshake
+            reply="$(printf '{"id":1,"method":"hello"}\n{"id":2,"method":"shutdown"}\n' | "$out" | head -n1)"
+            echo "${name} hello -> ${reply}"
+            echo "${reply}" | grep -q '"protocolVersion":1'
+          done
+
+          python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          tag = "drivers"
+          dist = Path("dist/drivers")
+          drivers = {}
+          for f in sorted(dist.glob("lk-driver-*-linux-x86_64")):
+              backend = f.name[len("lk-driver-"):-len("-linux-x86_64")]
+              sha = hashlib.sha256(f.read_bytes()).hexdigest()
+              drivers[backend] = {
+                  "linux-x86_64": {
+                      "filename": f.name,
+                      "url": f"https://github.com/{repo}/releases/download/{tag}/{f.name}",
+                      "sha256": sha,
+                      "size": f.stat().st_size,
+                  }
+              }
+
+          manifest = {
+              "protocolVersion": 1,
+              "tag": tag,
+              "commit": os.environ["GITHUB_SHA"],
+              "drivers": drivers,
+          }
+          (dist / "drivers.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          print((dist / "drivers.json").read_text(encoding="utf-8"))
+          PY
+          ls -lh dist/drivers/
+
+      - name: Update drivers tag
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f drivers "${GITHUB_SHA}"
+          git push -f origin refs/tags/drivers
+
+      - name: Publish drivers release
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: drivers
+          name: "Prebuilt Drivers"
+          prerelease: true
+          make_latest: false
+          body: "Automated prebuilt out-of-process keyboard drivers for Linux Keyboards (`protocolVersion: 1`)."
+          files: |
+            dist/drivers/lk-driver-*-linux-x86_64
+            dist/drivers/drivers.json
