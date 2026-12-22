@@ -1,0 +1,3 @@
+# Executable driver code requires explicit maintainer review before merge.
+drivers/** @hireri
+.github/workflows/build-drivers.yml @hireri

@@ -1,7 +1,4 @@
+drivers/build/
+dist/
 __pycache__/
 *.pyc
-*.png.tmp
-.DS_Store
-.cache/
-.scratch/
-.vscode/
