@@ -93,11 +93,13 @@ public:
     Dongle &operator=(const Dongle &) = delete;
 
     std::optional<int> battery();                 // percent from the ping pong
-    void applyPerKey(const std::map<int, Rgb> &slots, int brightness = 5);
+    void applyPerKey(const std::map<int, Rgb> &slots, int brightness = 5,
+                     const std::map<int, Rgb> *previousSlots = nullptr,
+                     int previousBrightness = -1);
 
 private:
     Dongle() = default;
-    std::string xfer(const std::string &frame, bool wantReply);
+    std::string xfer(const std::string &frame, bool wantReply, int timeoutMs = 300);
 
     ::hid_device_ *h_ = nullptr;
 };

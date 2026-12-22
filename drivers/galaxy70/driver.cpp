@@ -38,6 +38,9 @@ constexpr int kTablePackets = 9;
 constexpr uint16_t kDonglePage = 0xFF60, kDongleUsage = 0x0061;
 constexpr int kFrame = 32, kFrameWire = 33, kBlocks = 20;
 constexpr int kXferTimeoutMs = 300;
+constexpr int kBlockAckTimeoutMs = 25;
+constexpr int kControlSettleMs = 15;
+constexpr int kBlockPaceMs = 5;
 constexpr int kReadAckAttempts = 10;
 constexpr int kReadAckPollMs = 5;
 constexpr int kDescriptorMaxBytes = 4096;
@@ -344,7 +347,7 @@ std::unique_ptr<Dongle> Dongle::open() {
 
 Dongle::~Dongle() { if (h_) hid_close(h_); }
 
-std::string Dongle::xfer(const std::string &frame, bool wantReply) {
+std::string Dongle::xfer(const std::string &frame, bool wantReply, int timeoutMs) {
     std::string buf(1 + frame.size(), '\0');
     buf[0] = 0;                                 // report id 0
     std::memcpy(&buf[1], frame.data(), frame.size());
@@ -353,7 +356,7 @@ std::string Dongle::xfer(const std::string &frame, bool wantReply) {
     if (!wantReply) return {};
     unsigned char rbuf[kFrameWire];
     std::memset(rbuf, 0, sizeof rbuf);
-    int n = hid_read_timeout(h_, rbuf, sizeof rbuf, kXferTimeoutMs);
+    int n = hid_read_timeout(h_, rbuf, sizeof rbuf, timeoutMs);
     if (n <= 0) return {};
     return std::string(reinterpret_cast<char *>(rbuf), size_t(n));
 }
@@ -367,18 +370,36 @@ std::optional<int> Dongle::battery() {
     return std::nullopt;
 }
 
-void Dongle::applyPerKey(const std::map<int, Rgb> &slots, int brightness) {
-    std::vector<std::string> seq;
-    seq.push_back(frame32(0x20, 0x01, {}));
-    seq.push_back(frame32(0x05, 0x10, {{3, 0x80}, {12, uint8_t(brightness & 0xFF)}, {17, 0xAA}, {18, 0x55}}));
+void Dongle::applyPerKey(const std::map<int, Rgb> &slots, int brightness,
+                         const std::map<int, Rgb> *previousSlots, int previousBrightness) {
+    auto slotColor = [](const std::map<int, Rgb> &table, int slot) -> Rgb {
+        auto it = table.find(slot);
+        return it != table.end() ? it->second : Rgb{};
+    };
+
+    std::vector<std::string> dataFrames;
     for (int block = 0; block < kBlocks; block++) {
         // Block 0 has a 7-byte header and carries slots 1..6; later blocks use a 3-byte
         // header and carry 7 slots each.
-        std::string f(kFrame, '\0');
-        f[0] = 0x14; f[1] = 0x1C; f[2] = char(block);
         const int start = block == 0 ? 1 : 7 * block;
         const int count = block == 0 ? 6 : 7;
         const int off0 = block == 0 ? 7 : 3;
+
+        if (previousSlots != nullptr) {
+            bool blockChanged = false;
+            for (int s = 0; s < count; s++) {
+                const Rgb now = slotColor(slots, start + s);
+                const Rgb prev = slotColor(*previousSlots, start + s);
+                if (now.r != prev.r || now.g != prev.g || now.b != prev.b) {
+                    blockChanged = true;
+                    break;
+                }
+            }
+            if (!blockChanged) continue;
+        }
+
+        std::string f(kFrame, '\0');
+        f[0] = 0x14; f[1] = 0x1C; f[2] = char(block);
         for (int s = 0; s < count; s++) {
             auto it = slots.find(start + s);
             if (it == slots.end()) continue;
@@ -387,12 +408,28 @@ void Dongle::applyPerKey(const std::map<int, Rgb> &slots, int brightness) {
             f[off + 1] = char(it->second.r); f[off + 2] = char(it->second.g); f[off + 3] = char(it->second.b);
         }
         f[kFrame - 1] = char(frameChecksum(f));
-        seq.push_back(f);
+        dataFrames.push_back(std::move(f));
     }
-    seq.push_back(frame32(0x14, 0x10, {{2, char(kBlocks)}, {17, 0xAA}, {18, 0x55}}));
-    for (size_t i = 0; i < seq.size(); i++) {
-        xfer(seq[i], i == 0 || i == 1 || i + 1 == seq.size());
-        sleepMs(5);
+
+    const bool needModeFrame = (previousSlots == nullptr || brightness != previousBrightness);
+    if (!needModeFrame && dataFrames.empty()) return;
+
+    std::vector<std::string> seq;
+    seq.push_back(frame32(0x20, 0x01, {}));
+    if (needModeFrame) {
+        seq.push_back(frame32(0x05, 0x10, {{3, 0x80}, {12, uint8_t(brightness & 0xFF)}, {17, 0xAA}, {18, 0x55}}));
+    }
+    for (auto &df : dataFrames) seq.push_back(std::move(df));
+    if (!dataFrames.empty()) {
+        seq.push_back(frame32(0x14, 0x10, {{2, char(kBlocks)}, {17, 0xAA}, {18, 0x55}}));
+    }
+
+    for (const auto &frame : seq) {
+        const bool isDataBlock = (uint8_t(frame[0]) == 0x14 && uint8_t(frame[1]) == 0x1C);
+        // Wait for each data block's RF ACK (or pace at kBlockAckTimeoutMs if the dongle
+        // does not echo data blocks) so the 2.4 GHz link does not drop blocks mid-burst.
+        xfer(frame, true, isDataBlock ? kBlockAckTimeoutMs : kXferTimeoutMs);
+        sleepMs(isDataBlock ? kBlockPaceMs : kControlSettleMs);
     }
 }
 
