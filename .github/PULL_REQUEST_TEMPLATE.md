@@ -1,17 +1,11 @@
-## Keyboard Preset Submission
+## Submission
 
-- Keyboard name:
-- USB VID:PID (`<vid>_<pid>`):
-- Backend (`via` | `bytetech_he` | `galaxy70`):
-- Art pack (`art_*.png` + `keyrects.json`): Yes / No
-- Layout (`layout.json` or `via.json`): Yes / No
+- **Type:** Preset (`keyboards/<vid>_<pid>/`) | Driver (`drivers/<backend>/`)
+- **Keyboard / Backend:** <!-- e.g. Akko 5087S (`fffe_000c`, `via`) -->
+- **Includes:** <!-- e.g. art pack, layout.json, via.json, driver binary -->
 
 ## Checklist
-- [ ] Folder is lowercase `<vid>_<pid>` under `keyboards/`
-- [ ] Entry added to `index.json`
-- [ ] `manifest.json` includes `id`, `name`, `vendorId`, `productId`, `backend`
-- [ ] Tested locally with `./install.sh <vid>_<pid>` or Preset Lab preview
-- [ ] `python3 tools/validate_presets.py` passes
 
-## Screenshot
-<!-- Optional: screenshot of the keyboard rendered in Linux Keyboards. -->
+- [ ] Preset: lowercase `<vid>_<pid>` folder, valid `manifest.json`, entry in `index.json`, `python3 tools/validate_presets.py` passes
+- [ ] Driver (if applicable): builds cleanly with `cmake -S drivers -B drivers/build`, speaks JSON-RPC v1 (`hello` -> `protocolVersion: 1`), no network or non-HID I/O
+- [ ] Tested on hardware or offline preview

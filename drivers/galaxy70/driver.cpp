@@ -103,7 +103,8 @@ void readDescriptorInfo(const std::string &path, const std::string &node,
     (void)node;
     (void)name;
 #endif
-    // Cross-platform fallback via hidapi (Windows / macOS / Linux without sysfs)
+#if defined(HID_API_VERSION_MAJOR) && (HID_API_VERSION_MAJOR > 0 || HID_API_VERSION_MINOR >= 14)
+    // Cross-platform fallback via hidapi >= 0.14 (Windows / macOS / Linux without sysfs)
     if (!path.empty()) {
         hid_device *h = hid_open_path(path.c_str());
         if (h) {
@@ -116,6 +117,9 @@ void readDescriptorInfo(const std::string &path, const std::string &node,
             }
         }
     }
+#else
+    (void)path;
+#endif
 }
 
 }  // namespace
