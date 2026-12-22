@@ -76,19 +76,33 @@ def main() -> int:
         print(f"ERROR: invalid index.json: {exc}", file=sys.stderr)
         return 1
 
+    if not isinstance(index_data, dict):
+        print("ERROR: index.json must be a JSON object", file=sys.stderr)
+        return 1
+
     index_entries = index_data.get("keyboards", [])
+    if not isinstance(index_entries, list):
+        print("ERROR: index.json 'keyboards' must be an array", file=sys.stderr)
+        return 1
     index_by_id: dict[str, dict] = {}
     for entry in index_entries:
+        if not isinstance(entry, dict):
+            errors.append("index.json: keyboard entry must be an object")
+            continue
         kid = entry.get("id", "")
-        if not ID_RE.match(kid):
+        if not isinstance(kid, str) or not ID_RE.match(kid):
             errors.append(f"index.json: invalid id '{kid}' (expected lowercase <vid>_<pid>)")
             continue
         if kid in index_by_id:
             errors.append(f"index.json: duplicate id '{kid}'")
         index_by_id[kid] = entry
-        kb_dir = ROOT / entry.get("path", "")
+        raw_path = entry.get("path")
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            errors.append(f"index.json: missing 'path' for '{kid}'")
+            continue
+        kb_dir = ROOT / raw_path
         if not kb_dir.is_dir():
-            errors.append(f"index.json: path '{entry.get('path')}' for '{kid}' does not exist")
+            errors.append(f"index.json: path '{raw_path}' for '{kid}' does not exist")
 
     disk_dirs = sorted(p for p in KEYBOARDS_DIR.iterdir() if p.is_dir()) if KEYBOARDS_DIR.is_dir() else []
     for kb_dir in disk_dirs:
@@ -107,6 +121,9 @@ def main() -> int:
         parsed, manifest = read_json(manifest_path, f"{kid}/manifest.json", errors)
         if not parsed:
             continue
+        if not isinstance(manifest, dict):
+            errors.append(f"{kid}/manifest.json: must be a JSON object")
+            continue
 
         if manifest.get("id") != kid:
             errors.append(f"{kid}/manifest.json: id '{manifest.get('id')}' does not match folder '{kid}'")
@@ -122,9 +139,12 @@ def main() -> int:
         if layout_path.is_file():
             try:
                 layout = json.loads(layout_path.read_text(encoding="utf-8"))
-                keys = layout.get("keys", [])
-                if not isinstance(keys, list) or not keys:
-                    errors.append(f"{kid}/layout.json: 'keys' must be a non-empty array")
+                if not isinstance(layout, dict):
+                    errors.append(f"{kid}/layout.json: must be a JSON object")
+                else:
+                    keys = layout.get("keys", [])
+                    if not isinstance(keys, list) or not keys:
+                        errors.append(f"{kid}/layout.json: 'keys' must be a non-empty array")
             except Exception as exc:
                 errors.append(f"{kid}/layout.json: invalid JSON ({exc})")
 

@@ -50,14 +50,23 @@ def load_source_layer(src_dir, filename, mode, size):
     path = os.path.join(src_dir, filename)
     if not os.path.exists(path):
         return None
-    return Image.open(path).convert(mode).resize(size, Image.Resampling.LANCZOS)
+    with Image.open(path) as img:
+        return img.convert(mode).resize(size, Image.Resampling.LANCZOS)
 
 
 def load_manifest(preset_dir):
     path = os.path.join(preset_dir, "manifest.json")
     if os.path.exists(path):
-        with open(path) as f:
-            return json.load(f)
+        try:
+            with open(path) as f:
+                data = json.load(f)
+        except json.JSONDecodeError as exc:
+            print(f"ERROR: invalid JSON in {path}: {exc}", file=sys.stderr)
+            sys.exit(1)
+        if not isinstance(data, dict):
+            print(f"ERROR: {path} must contain a JSON object", file=sys.stderr)
+            sys.exit(1)
+        return data
     return {}
 
 
@@ -141,7 +150,8 @@ def main():
             print(f"[{dev_id}] ERROR: missing required file {req}", file=sys.stderr)
             sys.exit(1)
 
-    base_raw = Image.open(base_path).convert("RGBA")
+    with Image.open(base_path) as base_img_file:
+        base_raw = base_img_file.convert("RGBA")
     width = int(manifest.get("width", DEFAULT_WIDTH))
     height = int(manifest.get("height", 0))
     if height <= 0:
@@ -149,7 +159,8 @@ def main():
         print(f"[{dev_id}] auto-computed size from base.png: {width}x{height}")
 
     base_img = base_raw.resize((width, height), Image.Resampling.LANCZOS)
-    idmap_img = Image.open(idmap_path).convert("RGBA").resize((width, height), Image.Resampling.BILINEAR)
+    with Image.open(idmap_path) as idmap_img_file:
+        idmap_img = idmap_img_file.convert("RGBA").resize((width, height), Image.Resampling.BILINEAR)
 
     size = (width, height)
     keys_img = load_source_layer(src_dir, "keys.png", "RGBA", size)
@@ -197,6 +208,13 @@ def main():
     rows.append(info[start:])
     rows = [row for row in rows if row]
     print(f"[{dev_id}] rows ({len(rows)}): {[len(row) for row in rows]}")
+
+    if use_g70:
+        expected_rows = [len(r) for r in GALAXY70_SLOTS]
+        actual_rows = [len(r) for r in rows]
+        if actual_rows != expected_rows:
+            print(f"[{dev_id}] ERROR: Galaxy 70 row counts {actual_rows} do not match expected {expected_rows}", file=sys.stderr)
+            sys.exit(1)
 
     slot_of_label = np.zeros(label_count + 1, dtype=np.uint8)
     rects = {}

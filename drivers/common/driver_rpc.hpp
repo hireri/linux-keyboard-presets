@@ -202,6 +202,9 @@ private:
                 case 't': out.push_back('\t'); break;
                 case 'u': {
                     if (pos_ + 4 > s_.size()) return false;
+                    for (size_t i = 0; i < 4; ++i) {
+                        if (!std::isxdigit(static_cast<unsigned char>(s_[pos_ + i]))) return false;
+                    }
                     unsigned cp = std::strtoul(s_.substr(pos_, 4).c_str(), nullptr, 16);
                     pos_ += 4;
                     appendUtf8(out, cp);
