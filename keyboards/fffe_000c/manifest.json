@@ -1,0 +1,21 @@
+{
+  "backend": "via",
+  "height": 588,
+  "id": "fffe_000c",
+  "ledOrientation": "south",
+  "name": "Akko 5087S",
+  "productId": "0x000c",
+  "rows": 6,
+  "specs": {
+    "battery": "N/A (wired only)",
+    "caseMaterial": "ABS",
+    "connectivity": "USB-C (wired)",
+    "layout": "TKL (87 keys)",
+    "mounting": "Tray mount",
+    "pollingRate": "1000 Hz",
+    "switches": "Hot-swappable 5-pin"
+  },
+  "vendorId": "0xfffe",
+  "width": 1596,
+  "keys": 87
+}

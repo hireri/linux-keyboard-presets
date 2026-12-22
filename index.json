@@ -22,6 +22,17 @@
       "hasArtPack": false,
       "hasViaJson": false,
       "hasLayoutJson": true
+    },
+    {
+      "id": "fffe_000c",
+      "name": "Akko 5087S",
+      "vendorId": "0xfffe",
+      "productId": "0x000c",
+      "backend": "via",
+      "path": "keyboards/fffe_000c",
+      "hasArtPack": true,
+      "hasViaJson": true,
+      "hasLayoutJson": false
     }
   ]
 }
