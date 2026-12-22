@@ -1,0 +1,29 @@
+{
+  "id": "046d_c342",
+  "name": "Logitech G512",
+  "vendorId": "0x046d",
+  "productId": "0xc342",
+  "backend": "logitech_hidpp",
+  "keys": 104,
+  "hid": {
+    "usagePage": "0xff43",
+    "usage": "0x0202",
+    "reportId": 17,
+    "reportLength": 20
+  },
+  "capabilities": {
+    "perKeyRgb": true,
+    "effects": true,
+    "keymap": false,
+    "readBack": false,
+    "battery": false,
+    "pollingRate": false,
+    "profiles": 0
+  },
+  "specs": {
+    "layout": "Full-Size ANSI (104 keys)",
+    "connectivity": "USB Wired",
+    "switches": "GX Mechanical",
+    "lighting": "LIGHTSYNC Per-Key RGB (Logitech G-Series)"
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "id": "046d_c338",
+  "name": "Logitech G610 Orion",
+  "vendorId": "0x046d",
+  "productId": "0xc338",
+  "backend": "logitech_hidpp",
+  "keys": 104,
+  "hid": {
+    "usagePage": "0xff43",
+    "usage": "0x0202",
+    "reportId": 17,
+    "reportLength": 20
+  },
+  "capabilities": {
+    "perKeyRgb": true,
+    "effects": true,
+    "keymap": false,
+    "readBack": false,
+    "battery": false,
+    "pollingRate": false,
+    "profiles": 0
+  },
+  "specs": {
+    "layout": "Full-Size ANSI (104 keys)",
+    "connectivity": "USB Wired",
+    "switches": "Cherry MX",
+    "lighting": "White Per-Key Backlight (Logitech G-Series)"
+  }
+}

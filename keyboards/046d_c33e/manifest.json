@@ -1,0 +1,35 @@
+{
+  "id": "046d_c33e",
+  "name": "Logitech G915 Lightspeed",
+  "vendorId": "0x046d",
+  "productId": "0xc33e",
+  "backend": "logitech_hidpp",
+  "keys": 109,
+  "hid": {
+    "usagePage": "0xff00",
+    "usage": "0x0002",
+    "reportId": 17,
+    "reportLength": 20
+  },
+  "capabilities": {
+    "perKeyRgb": true,
+    "effects": true,
+    "keymap": false,
+    "readBack": false,
+    "battery": true,
+    "pollingRate": true,
+    "profiles": 3,
+    "pollingRates": [
+      125,
+      250,
+      500,
+      1000
+    ]
+  },
+  "specs": {
+    "layout": "Full-Size + 5 G-Keys (109 keys)",
+    "connectivity": "LIGHTSPEED 2.4 GHz / Bluetooth / USB Wired",
+    "switches": "GL Low-Profile Mechanical",
+    "lighting": "LIGHTSYNC Per-Key RGB (HID++ 2.0)"
+  }
+}

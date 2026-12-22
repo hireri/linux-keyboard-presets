@@ -1,0 +1,29 @@
+{
+  "id": "046d_c33c",
+  "name": "Logitech G513 Carbon",
+  "vendorId": "0x046d",
+  "productId": "0xc33c",
+  "backend": "logitech_hidpp",
+  "keys": 104,
+  "hid": {
+    "usagePage": "0xff00",
+    "usage": "0x0002",
+    "reportId": 17,
+    "reportLength": 20
+  },
+  "capabilities": {
+    "perKeyRgb": true,
+    "effects": true,
+    "keymap": false,
+    "readBack": false,
+    "battery": false,
+    "pollingRate": false,
+    "profiles": 0
+  },
+  "specs": {
+    "layout": "Full-Size ANSI (104 keys)",
+    "connectivity": "USB Wired",
+    "switches": "GX Mechanical / Romer-G",
+    "lighting": "LIGHTSYNC Per-Key RGB (HID++ 2.0)"
+  }
+}

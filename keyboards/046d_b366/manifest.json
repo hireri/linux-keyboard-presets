@@ -1,0 +1,29 @@
+{
+  "id": "046d_b366",
+  "name": "Logitech MX Mechanical",
+  "vendorId": "0x046d",
+  "productId": "0xb366",
+  "backend": "logitech_hidpp",
+  "keys": 104,
+  "hid": {
+    "usagePage": "0xff00",
+    "usage": "0x0002",
+    "reportId": 17,
+    "reportLength": 20
+  },
+  "capabilities": {
+    "perKeyRgb": false,
+    "effects": true,
+    "keymap": false,
+    "readBack": false,
+    "battery": true,
+    "pollingRate": false,
+    "profiles": 0
+  },
+  "specs": {
+    "layout": "Full-Size ANSI (104 keys)",
+    "connectivity": "Logi Bolt / Bluetooth",
+    "switches": "Kailh Low-Profile Mechanical",
+    "lighting": "Smart White Backlight (HID++ 2.0)"
+  }
+}

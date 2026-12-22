@@ -6,7 +6,7 @@ A preset lets Linux Keyboards detect a board's layout, capabilities, and optiona
 
 Create `keyboards/<vid>_<pid>/` using lowercase 4-digit hex USB IDs.
 
-- `manifest.json`: `id`, `name`, `vendorId`, `productId`, `backend` (`via`, `bytetech_he`, or `galaxy70`), plus optional `hid`, `capabilities`, and `specs`. See [`keyboards/372e_103e/manifest.json`](../keyboards/372e_103e/manifest.json) for a Hall-Effect example.
+- `manifest.json`: `id`, `name`, `vendorId`, `productId`, `backend` (`via`, `bytetech_he`, `galaxy70`, or `logitech_hidpp`), plus optional `hid`, `capabilities`, and `specs`. See [`keyboards/372e_103e/manifest.json`](../keyboards/372e_103e/manifest.json) for a Hall-Effect example.
 - `layout.json` (for preset-driven backends like `bytetech_he`) or `via.json` (for QMK/VIA boards).
 
 Even without any PNG art pack, `manifest.json` plus `layout.json` or `via.json` is enough for the generic vector keyboard renderer and full protocol controls.

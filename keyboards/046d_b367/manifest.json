@@ -1,0 +1,29 @@
+{
+  "id": "046d_b367",
+  "name": "Logitech MX Mechanical Mini",
+  "vendorId": "0x046d",
+  "productId": "0xb367",
+  "backend": "logitech_hidpp",
+  "keys": 84,
+  "hid": {
+    "usagePage": "0xff00",
+    "usage": "0x0002",
+    "reportId": 17,
+    "reportLength": 20
+  },
+  "capabilities": {
+    "perKeyRgb": false,
+    "effects": true,
+    "keymap": false,
+    "readBack": false,
+    "battery": true,
+    "pollingRate": false,
+    "profiles": 0
+  },
+  "specs": {
+    "layout": "75% Compact (84 keys)",
+    "connectivity": "Logi Bolt / Bluetooth",
+    "switches": "Kailh Low-Profile Mechanical",
+    "lighting": "Smart White Backlight (HID++ 2.0)"
+  }
+}
