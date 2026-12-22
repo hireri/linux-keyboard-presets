@@ -90,11 +90,14 @@ jobs:
       - name: Build & verify drivers (windows-x86_64)
         shell: pwsh
         run: |
-          cmake -S drivers -B drivers/build -G "Visual Studio 17 2022" -A x64 `
+          $ErrorActionPreference = "Stop"
+          cmake -S drivers -B drivers/build -A x64 `
             -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
             -DVCPKG_TARGET_TRIPLET=x64-windows-static `
             -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build drivers/build --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           New-Item -ItemType Directory -Force -Path dist/drivers | Out-Null
           Get-ChildItem -Path drivers/build -Recurse -Filter "lk-driver-*.exe" | ForEach-Object {
