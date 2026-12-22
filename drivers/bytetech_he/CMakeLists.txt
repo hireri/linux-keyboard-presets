@@ -17,6 +17,6 @@ else()
     target_link_libraries(lk-driver-bytetech_he PRIVATE PkgConfig::HIDAPI)
 endif()
 
-if(LK_STATIC_STDLIB)
+if(LK_STATIC_STDLIB AND NOT MSVC AND NOT APPLE)
     target_link_options(lk-driver-bytetech_he PRIVATE -static-libgcc -static-libstdc++)
 endif()

@@ -41,7 +41,7 @@ jobs:
             build-essential cmake ninja-build pkg-config \
             libhidapi-dev libudev-dev python3
 
-      - name: Build all drivers (x86_64)
+      - name: Build & verify drivers (linux-x86_64)
         run: |
           cmake -S drivers -B drivers/build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
@@ -49,42 +49,160 @@ jobs:
             -DLK_STATIC_HIDAPI=ON
           cmake --build drivers/build -j"$(nproc)"
 
-      - name: Package & verify driver binaries
-        run: |
           mkdir -p dist/drivers
           for bin in drivers/build/*/lk-driver-*; do
             [ -x "$bin" ] || continue
             name="$(basename "$bin")"
-            backend="${name#lk-driver-}"
             out="dist/drivers/${name}-linux-x86_64"
             cp "$bin" "$out"
             strip --strip-unneeded "$out"
             chmod +x "$out"
 
-            # Smoke-test JSON-RPC v1 handshake
             reply="$(printf '{"id":1,"method":"hello"}\n{"id":2,"method":"shutdown"}\n' | "$out" | head -n1)"
             echo "${name} hello -> ${reply}"
             echo "${reply}" | grep -q '"protocolVersion":1'
           done
+          ls -lh dist/drivers/
+
+      - name: Upload linux-x86_64 drivers
+        uses: actions/upload-artifact@v4
+        with:
+          name: drivers-linux-x86_64
+          path: dist/drivers/*
+
+  build-windows-x86_64:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository (SHA-256 safe)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git clone --depth=1 "https://x-access-token:$env:GH_TOKEN@github.com/$env:GITHUB_REPOSITORY.git" .
+          git fetch --depth=1 origin "$env:GITHUB_SHA"
+          git checkout "$env:GITHUB_SHA"
+
+      - name: Install static hidapi via vcpkg
+        shell: pwsh
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe" install hidapi:x64-windows-static
+
+      - name: Build & verify drivers (windows-x86_64)
+        shell: pwsh
+        run: |
+          cmake -S drivers -B drivers/build -G "Visual Studio 17 2022" -A x64 `
+            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows-static `
+            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+          cmake --build drivers/build --config Release --parallel
+
+          New-Item -ItemType Directory -Force -Path dist/drivers | Out-Null
+          Get-ChildItem -Path drivers/build -Recurse -Filter "lk-driver-*.exe" | ForEach-Object {
+            $base = $_.BaseName
+            $out = "dist/drivers/${base}-windows-x86_64.exe"
+            Copy-Item $_.FullName $out -Force
+            $reply = '{"id":1,"method":"hello"}' + "`n" + '{"id":2,"method":"shutdown"}' | & $out | Select-Object -First 1
+            Write-Host "${base} hello -> ${reply}"
+            if ($reply -notmatch '"protocolVersion":1') {
+              throw "Handshake failed for $base"
+            }
+          }
+          Get-ChildItem dist/drivers
+
+      - name: Upload windows-x86_64 drivers
+        uses: actions/upload-artifact@v4
+        with:
+          name: drivers-windows-x86_64
+          path: dist/drivers/*
+
+  build-macos-arm64:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository (SHA-256 safe)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git clone --depth=1 "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+          git fetch --depth=1 origin "${GITHUB_SHA}"
+          git checkout "${GITHUB_SHA}"
+
+      - name: Install dependencies
+        run: brew install cmake ninja pkg-config hidapi
+
+      - name: Build & verify drivers (macos-arm64)
+        run: |
+          cmake -S drivers -B drivers/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build drivers/build -j"$(sysctl -n hw.ncpu)"
+
+          mkdir -p dist/drivers
+          for bin in drivers/build/*/lk-driver-*; do
+            [ -x "$bin" ] || continue
+            name="$(basename "$bin")"
+            out="dist/drivers/${name}-macos-arm64"
+            cp "$bin" "$out"
+            chmod +x "$out"
+
+            reply="$(printf '{"id":1,"method":"hello"}\n{"id":2,"method":"shutdown"}\n' | "$out" | head -n1)"
+            echo "${name} hello -> ${reply}"
+            echo "${reply}" | grep -q '"protocolVersion":1'
+          done
+          ls -lh dist/drivers/
+
+      - name: Upload macos-arm64 drivers
+        uses: actions/upload-artifact@v4
+        with:
+          name: drivers-macos-arm64
+          path: dist/drivers/*
+
+  publish:
+    needs: [build-linux-x86_64, build-windows-x86_64, build-macos-arm64]
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git clone --depth=1 "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+          git fetch --depth=1 origin "${GITHUB_SHA}"
+          git checkout "${GITHUB_SHA}"
+
+      - name: Download all driver artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: drivers-*
+          path: dist/all
+
+      - name: Assemble drivers.json
+        run: |
+          mkdir -p dist/drivers
+          for d in dist/all/drivers-*; do
+            [ -d "$d" ] && cp -a "$d"/* dist/drivers/ || true
+          done
 
           python3 - <<'PY'
-          import hashlib, json, os
+          import hashlib, json, os, re
           from pathlib import Path
 
           repo = os.environ["GITHUB_REPOSITORY"]
           tag = "drivers"
           dist = Path("dist/drivers")
+          pattern = re.compile(r"^lk-driver-(.+)-(linux-x86_64|linux-aarch64|windows-x86_64|macos-arm64|macos-x86_64)(?:\.exe)?$")
           drivers = {}
-          for f in sorted(dist.glob("lk-driver-*-linux-x86_64")):
-              backend = f.name[len("lk-driver-"):-len("-linux-x86_64")]
+          for f in sorted(dist.iterdir()):
+              if not f.is_file():
+                  continue
+              m = pattern.match(f.name)
+              if not m:
+                  continue
+              backend, platform = m.group(1), m.group(2)
               sha = hashlib.sha256(f.read_bytes()).hexdigest()
-              drivers[backend] = {
-                  "linux-x86_64": {
-                      "filename": f.name,
-                      "url": f"https://github.com/{repo}/releases/download/{tag}/{f.name}",
-                      "sha256": sha,
-                      "size": f.stat().st_size,
-                  }
+              drivers.setdefault(backend, {})[platform] = {
+                  "filename": f.name,
+                  "url": f"https://github.com/{repo}/releases/download/{tag}/{f.name}",
+                  "sha256": sha,
+                  "size": f.stat().st_size,
               }
 
           manifest = {
@@ -99,7 +217,6 @@ jobs:
           ls -lh dist/drivers/
 
       - name: Update drivers tag
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -107,14 +224,13 @@ jobs:
           git push -f origin refs/tags/drivers
 
       - name: Publish drivers release
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: drivers
           name: "Prebuilt Drivers"
           prerelease: true
           make_latest: false
-          body: "Automated prebuilt out-of-process keyboard drivers for Linux Keyboards (`protocolVersion: 1`)."
+          body: "Automated prebuilt out-of-process keyboard drivers for Linux Keyboards (`protocolVersion: 1`, Linux / Windows / macOS)."
           files: |
-            dist/drivers/lk-driver-*-linux-x86_64
+            dist/drivers/lk-driver-*
             dist/drivers/drivers.json

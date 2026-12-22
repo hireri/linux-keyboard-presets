@@ -6,6 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 add_executable(lk-driver-logitech_hidpp
     main.cpp
+    hidpp_session.cpp
 )
 target_include_directories(lk-driver-logitech_hidpp PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common)
 
@@ -17,6 +18,6 @@ else()
     target_link_libraries(lk-driver-logitech_hidpp PRIVATE PkgConfig::HIDAPI)
 endif()
 
-if(LK_STATIC_STDLIB)
+if(LK_STATIC_STDLIB AND NOT MSVC AND NOT APPLE)
     target_link_options(lk-driver-logitech_hidpp PRIVATE -static-libgcc -static-libstdc++)
 endif()

@@ -400,6 +400,7 @@ inline int runServer(const std::string &backendName, const Handler &handler) {
 
     std::string line;
     while (std::getline(std::cin, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line.empty()) continue;
         Json req;
         if (!parseJson(line, req) || !req.isObject()) {

@@ -130,12 +130,16 @@ def main() -> int:
         for field in ("name", "backend"):
             if not isinstance(manifest.get(field), str) or not manifest[field].strip():
                 errors.append(f"{kid}/manifest.json: missing required string '{field}'")
-        for field in ("vendorId", "productId"):
+        expected_vid, expected_pid = kid.split("_")
+        for field, expected_hex in (("vendorId", f"0x{expected_vid}"), ("productId", f"0x{expected_pid}")):
             val = manifest.get(field, "")
             if not isinstance(val, str) or not HEX4_RE.match(val):
                 errors.append(f"{kid}/manifest.json: '{field}' must be 0xXXXX (got '{val}')")
+            elif val.lower() != expected_hex:
+                errors.append(f"{kid}/manifest.json: '{field}' '{val}' does not match folder '{kid}'")
 
         layout_path = kb_dir / "layout.json"
+        layout_slots: list[int] = []
         if layout_path.is_file():
             try:
                 layout = json.loads(layout_path.read_text(encoding="utf-8"))
@@ -145,6 +149,25 @@ def main() -> int:
                     keys = layout.get("keys", [])
                     if not isinstance(keys, list) or not keys:
                         errors.append(f"{kid}/layout.json: 'keys' must be a non-empty array")
+                    else:
+                        if isinstance(manifest.get("keys"), int) and manifest["keys"] != len(keys):
+                            errors.append(
+                                f"{kid}: manifest.keys ({manifest['keys']}) != layout.json key count ({len(keys)})"
+                            )
+                        seen_slots: set[int] = set()
+                        for idx_k, k in enumerate(keys):
+                            if not isinstance(k, dict):
+                                errors.append(f"{kid}/layout.json: keys[{idx_k}] must be an object")
+                                continue
+                            slot = k.get("slot")
+                            if slot is not None:
+                                if not isinstance(slot, int) or slot < 1 or slot >= 144:
+                                    errors.append(f"{kid}/layout.json: keys[{idx_k}] slot {slot} out of range 1..143")
+                                elif slot in seen_slots:
+                                    errors.append(f"{kid}/layout.json: duplicate slot {slot}")
+                                else:
+                                    seen_slots.add(slot)
+                                    layout_slots.append(slot)
             except Exception as exc:
                 errors.append(f"{kid}/layout.json: invalid JSON ({exc})")
 
@@ -153,6 +176,36 @@ def main() -> int:
             read_json(via_path, f"{kid}/via.json", errors)
 
         validate_art_pack(kb_dir, kid, errors)
+
+        has_art = all((kb_dir / name).is_file() for name in ART_FILENAMES) and (kb_dir / "keyrects.json").is_file()
+        if has_art and layout_slots:
+            parsed_kr, kr = read_json(kb_dir / "keyrects.json", f"{kid}/keyrects.json", errors)
+            if parsed_kr and isinstance(kr, dict):
+                kr_slots = {int(k) for k in kr.keys() if str(k).isdigit()}
+                missing_kr = sorted(set(layout_slots) - kr_slots)
+                if missing_kr:
+                    errors.append(f"{kid}: layout.json slots missing from keyrects.json: {missing_kr[:10]}")
+
+        idx_entry = index_by_id.get(kid)
+        if idx_entry is not None:
+            for field in ("name", "backend"):
+                if idx_entry.get(field) != manifest.get(field):
+                    errors.append(
+                        f"{kid}: index.json '{field}' ({idx_entry.get(field)!r}) != manifest ({manifest.get(field)!r})"
+                    )
+            for field in ("vendorId", "productId"):
+                if str(idx_entry.get(field, "")).lower() != str(manifest.get(field, "")).lower():
+                    errors.append(
+                        f"{kid}: index.json '{field}' ({idx_entry.get(field)!r}) != manifest ({manifest.get(field)!r})"
+                    )
+            disk_flags = {
+                "hasArtPack": has_art,
+                "hasViaJson": via_path.is_file(),
+                "hasLayoutJson": layout_path.is_file(),
+            }
+            for flag, actual in disk_flags.items():
+                if flag in idx_entry and idx_entry[flag] != actual:
+                    errors.append(f"{kid}: index.json '{flag}' is {idx_entry[flag]} but disk is {actual}")
 
     if errors:
         print("Preset validation FAILED:", file=sys.stderr)
