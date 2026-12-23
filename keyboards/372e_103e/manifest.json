@@ -14,6 +14,7 @@
   "capabilities": {
     "perKeyRgb": false,
     "effects": true,
+    "lightBar": true,
     "keymap": false,
     "actuation": true,
     "rapidTrigger": true,
