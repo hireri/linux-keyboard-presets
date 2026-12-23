@@ -34,6 +34,8 @@ constexpr uint16_t kDefaultUsagePage = 0xFF60;
 constexpr uint16_t kDefaultUsage = 0x0061;
 constexpr int kDefaultTimeoutMs = 400;
 constexpr int kReadAttempts = 6;
+constexpr uint8_t kZoneMainLight = 0x01;
+constexpr uint8_t kZoneLightBar = 0x06;
 constexpr uint8_t kSubPollingRate = 0x17;
 constexpr uint8_t kSubWinLock = 0x15;
 constexpr uint8_t kSubMacMode = 0x11;
@@ -71,6 +73,7 @@ int effective0x82Len(uint8_t zone) {
 struct DecodedReport {
     uint8_t command = 0, zone = 0, reserved = 0, total = 0, sequence = 0, dataLength = 0;
     std::vector<uint8_t> data;
+    std::array<uint8_t, kReportLen> raw{};
     bool checksumValid = false;
 };
 
@@ -105,6 +108,9 @@ public:
         Json normCaps = Json::object();
         normCaps["hasPerKeyRgb"] = caps.get("perKeyRgb").asBool(false);
         normCaps["hasEffects"] = caps.get("effects").asBool(true);
+        normCaps["hasLightBar"] = caps.get("lightBar").asBool(false);
+        normCaps["lightBarMaxBrightness"] = 4;
+        normCaps["lightBarMaxSpeed"] = 5;
         normCaps["hasKeymap"] = caps.get("keymap").asBool(false);
         normCaps["hasReadBack"] = caps.get("readBack").asBool(false);
         normCaps["hasBattery"] = caps.get("battery").asBool(false);
@@ -238,7 +244,80 @@ public:
             green = uint8_t(color.arr[1].asInt());
             blue = uint8_t(color.arr[2].asInt());
         }
-        sendAndReceive(buildReport(0x04, 1, 0, {mode, mix, red, green, blue, bri, spd}), 0x04);
+        sendAndReceive(buildReport(0x04, kZoneMainLight, 0, {mode, mix, red, green, blue, bri, spd}), 0x04);
+        return lk_rpc::okResult();
+    }
+
+    Json lightBarEffects() const {
+        struct Eff { int id; const char *name; bool isOff, rainbow, spd; int prev; };
+        static const Eff kSideEffs[] = {
+            {0, "Off",            true,  false, false, 1},
+            {1, "Flowing Stream", false, false, true,  5},
+            {2, "Color Cycle",    false, true,  true,  4},
+            {3, "Static",         false, false, false, 2},
+            {4, "Breathing",      false, false, true,  3},
+            {5, "Bounce",         false, false, true,  14},
+        };
+        Json arr = Json::array();
+        for (const auto &e : kSideEffs) {
+            Json o = Json::object();
+            o["id"] = e.id;
+            o["name"] = e.name;
+            o["isOff"] = e.isOff;
+            o["alwaysRainbow"] = e.rainbow;
+            o["usesSpeed"] = e.spd;
+            o["usesDirection"] = false;
+            o["isReactive"] = false;
+            o["preview"] = e.prev;
+            arr.push(std::move(o));
+        }
+        return arr;
+    }
+
+    Json readLightBar() {
+        const auto reply = sendAndReceive(buildReport(0x84, kZoneLightBar, 0, {}), 0x84);
+        // Firmware may report dataLength=4 when mix==7, while still placing all 7 bytes at raw[7..13].
+        const uint8_t mode = std::min<uint8_t>(reply.raw[kReportDataOffset + 0], 5);
+        const bool colorful = (reply.raw[kReportDataOffset + 1] == 7);
+        const uint8_t red = reply.raw[kReportDataOffset + 2];
+        const uint8_t green = reply.raw[kReportDataOffset + 3];
+        const uint8_t blue = reply.raw[kReportDataOffset + 4];
+        const uint8_t bri = std::min<uint8_t>(reply.raw[kReportDataOffset + 5], 4);
+        const uint8_t spd = std::min<uint8_t>(reply.raw[kReportDataOffset + 6], 4);
+        Json color = Json::array();
+        color.push(int(red));
+        color.push(int(green));
+        color.push(int(blue));
+        Json result = Json::object();
+        result["effectId"] = int(mode);
+        result["color"] = std::move(color);
+        result["brightness"] = int(bri);
+        result["speed"] = int(spd) + 1;
+        result["colorful"] = colorful;
+        return result;
+    }
+
+    Json applyLightBar(const Json &params) {
+        const uint8_t mode = uint8_t(std::clamp(params.get("effectId").asInt(0), 0, 5));
+        const bool colorful = params.get("colorful").asBool(false);
+        const uint8_t mix = colorful ? 7 : 0;
+        const uint8_t bri = uint8_t(std::clamp(params.get("brightness").asInt(4), 0, 4));
+        const uint8_t spd = uint8_t(std::clamp(params.get("speed").asInt(3) - 1, 0, 4));
+        uint8_t red = 255, green = 255, blue = 255;
+        const Json &color = params.get("color");
+        if (color.isArray() && color.arr.size() >= 3) {
+            red = uint8_t(color.arr[0].asInt());
+            green = uint8_t(color.arr[1].asInt());
+            blue = uint8_t(color.arr[2].asInt());
+        }
+        auto report = buildReport(0x04, kZoneLightBar, 0, {mode, mix, red, green, blue, bri, spd});
+        if (colorful) {
+            // Firmware quirk: zone 6 multicolor writes expect header dataLength=4
+            // while keeping the full 7-byte payload in report[7..13].
+            report[6] = 4;
+            report[kChecksumOffset] = computeChecksum(report.data());
+        }
+        sendAndReceive(report, 0x04);
         return lk_rpc::okResult();
     }
 
@@ -597,6 +676,7 @@ private:
             effectiveLen = std::min(effectiveLen, kMaxDataLen);
             decoded.data.assign(frame.begin() + kReportDataOffset,
                                 frame.begin() + kReportDataOffset + effectiveLen);
+            decoded.raw = frame;
             decoded.checksumValid = (frame[kChecksumOffset] == computeChecksum(frame.data()));
             return decoded;
         }
@@ -650,6 +730,9 @@ int main() {
         if (method == "layout")               return lk_rpc::serializeLayout(drv.layout());
         if (method == "effects")              return drv.effects();
         if (method == "apply_effect")         return drv.applyEffect(params);
+        if (method == "light_bar_effects")    return drv.lightBarEffects();
+        if (method == "read_light_bar")       return drv.readLightBar();
+        if (method == "apply_light_bar")      return drv.applyLightBar(params);
         if (method == "read_actuation")       return drv.readActuation();
         if (method == "apply_actuation")      return drv.applyActuation(params);
         if (method == "poll_live_travel")     return drv.pollLiveTravel();
